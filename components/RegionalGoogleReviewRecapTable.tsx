@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, getActiveOutletNames, findOutletData, getOutletMonthData } from '../constants';
+import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, getActiveOutletNames, findOutletData, getOutletMonthData, resolveLockedOutlet, getScopedRegionalOutletNames, normalizeOutletKey } from '../constants';
 import { RegionalMatrixReportTable } from './RegionalMatrixReportTable';
 
 interface Props {
@@ -46,13 +46,18 @@ export const RegionalGoogleReviewRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
+  const effectiveLockedOutlet = resolveLockedOutlet(allOutletsData, selectedOutlet);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeAreaFilter, setActiveAreaFilter] = useState(selectedArea || 'ALL');
   const [viewMode, setViewMode] = useState<'MATRIX' | 'STARS' | 'WEEKLY' | 'MONTHLY' | 'YTD' | 'COMPARE_LAST_WEEK'>('MATRIX');
 
   React.useEffect(() => {
+    if (effectiveLockedOutlet) {
+      setActiveAreaFilter('ALL');
+      return;
+    }
     if (selectedArea) setActiveAreaFilter(selectedArea);
-  }, [selectedArea]);
+  }, [selectedArea, effectiveLockedOutlet]);
 
   const safeYear = (!selectedYear || isNaN(Number(selectedYear))) ? new Date().getFullYear() : Number(selectedYear);
   const safeMonth = (selectedMonth === undefined || selectedMonth === null || isNaN(Number(selectedMonth))) ? new Date().getMonth() : Math.max(0, Math.min(11, Number(selectedMonth)));
@@ -62,7 +67,7 @@ export const RegionalGoogleReviewRecapTable: React.FC<Props> = ({
 
   // Process Google Review data per outlet
   const outletRecaps = useMemo<OutletGoogleReviewRecap[]>(() => {
-    const activeNames = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(allOutletsData || {})]));
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
     return activeNames.map(outletName => {
       const outletMonths = findOutletData(allOutletsData, outletName) || {};
       const mData = getOutletMonthData(outletMonths, selectedMonth, selectedYear) || {};
@@ -149,15 +154,16 @@ export const RegionalGoogleReviewRecapTable: React.FC<Props> = ({
   // Filter recaps
   const filteredRecaps = useMemo(() => {
     return outletRecaps.filter(item => {
-      if (activeAreaFilter !== 'ALL' && item.area !== activeAreaFilter) return false;
-      if (selectedOutlet && selectedOutlet !== 'ALL' && item.outlet !== selectedOutlet) return false;
+      if (!effectiveLockedOutlet && activeAreaFilter !== 'ALL' && item.area !== activeAreaFilter) return false;
+      const targetOutlet = effectiveLockedOutlet || selectedOutlet;
+      if (targetOutlet && targetOutlet !== 'ALL' && normalizeOutletKey(item.outlet) !== normalizeOutletKey(targetOutlet)) return false;
       if (searchTerm) {
         const q = searchTerm.toLowerCase();
         return item.outlet.toLowerCase().includes(q) || item.area.toLowerCase().includes(q);
       }
       return true;
     });
-  }, [outletRecaps, activeAreaFilter, selectedOutlet, searchTerm]);
+  }, [outletRecaps, activeAreaFilter, selectedOutlet, effectiveLockedOutlet, searchTerm]);
 
   // Group by Area
   const groupedByArea = useMemo(() => {
@@ -225,8 +231,9 @@ export const RegionalGoogleReviewRecapTable: React.FC<Props> = ({
   const dailyMatrix = useMemo(() => {
     const matrix: Record<string, Record<number, { count: number; rating: number; achievement: number; hasData: boolean }>> = {};
 
-    OUTLETS.forEach(outletName => {
-      const outletMonths = allOutletsData?.[outletName] || {};
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
+    activeNames.forEach(outletName => {
+      const outletMonths = findOutletData(allOutletsData, outletName) || {};
       const mData = outletMonths[String(selectedMonth)] || outletMonths[selectedMonth] || {};
       const dailyGR: Record<string, any> = {
         ...(outletMonths.dailyGoogleReview || {}),
@@ -548,16 +555,18 @@ export const RegionalGoogleReviewRecapTable: React.FC<Props> = ({
           </div>
 
           {/* Area Filter */}
-          <select
-            value={activeAreaFilter}
-            onChange={(e) => setActiveAreaFilter(e.target.value)}
-            className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none cursor-pointer"
-          >
-            <option value="ALL">Semua Area</option>
-            <option value="JAKARTA">JAKARTA</option>
-            <option value="TANGGERANG">TANGGERANG</option>
-            <option value="BEKASI & CIBUBUR">BEKASI & CIBUBUR</option>
-          </select>
+          {!effectiveLockedOutlet && (
+            <select
+              value={activeAreaFilter}
+              onChange={(e) => setActiveAreaFilter(e.target.value)}
+              className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none cursor-pointer"
+            >
+              <option value="ALL">Semua Area</option>
+              <option value="JAKARTA">JAKARTA</option>
+              <option value="TANGGERANG">TANGGERANG</option>
+              <option value="BEKASI & CIBUBUR">BEKASI & CIBUBUR</option>
+            </select>
+          )}
 
           {/* Search */}
           <div className="relative">

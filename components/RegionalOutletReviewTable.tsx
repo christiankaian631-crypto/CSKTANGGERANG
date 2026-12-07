@@ -2,6 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { OperationalIssueCategory, OperationalIssueRecord, Spk3Record, VoidBillRecord } from '../types';
 import {
   getActiveOutletNames,
+  resolveLockedOutlet,
+  getScopedRegionalOutletNames,
+  normalizeOutletKey,
   getAreaForOutlet,
   findOutletData,
   getOutletMonthData,
@@ -170,13 +173,16 @@ export const RegionalOutletReviewTable: React.FC<Props> = ({
   const isCurrentMonth = todayStr.startsWith(monthKey);
   const effectiveMaxDay = isCurrentMonth ? Math.min(daysInMonth, new Date().getDate()) : daysInMonth;
 
+  const effectiveLockedOutlet = resolveLockedOutlet(sourceData, selectedOutlet);
+
   const targetOutlets = useMemo(() => {
-    let list = getActiveOutletNames().filter(o => {
-      const d = sourceData?.[o];
+    let list = getScopedRegionalOutletNames(sourceData, effectiveLockedOutlet, selectedOutlet).filter(o => {
+      const d = findOutletData(sourceData, o);
       return !d || !d.isDeleted;
     });
-    if (selectedOutlet && selectedOutlet !== 'ALL' && selectedOutlet !== '') {
-      list = list.filter(o => o.toLowerCase() === selectedOutlet.toLowerCase());
+    const targetOutlet = effectiveLockedOutlet || selectedOutlet;
+    if (targetOutlet && targetOutlet !== 'ALL' && targetOutlet !== '') {
+      list = list.filter(o => normalizeOutletKey(o) === normalizeOutletKey(targetOutlet));
     } else if (selectedArea && selectedArea !== 'ALL') {
       list = list.filter(o => getAreaForOutlet(o).toUpperCase() === selectedArea.toUpperCase());
     }
@@ -185,7 +191,7 @@ export const RegionalOutletReviewTable: React.FC<Props> = ({
       list = list.filter(o => o.toLowerCase().includes(q) || getAreaForOutlet(o).toLowerCase().includes(q));
     }
     return list;
-  }, [sourceData, selectedOutlet, selectedArea, searchOutlet]);
+  }, [sourceData, effectiveLockedOutlet, selectedOutlet, selectedArea, searchOutlet]);
 
   const collectCandidateStates = (outletMonths: any, mData: any) => {
     const candidates: any[] = [];
@@ -794,7 +800,7 @@ export const RegionalOutletReviewTable: React.FC<Props> = ({
               return (
                 <div
                   key={item.outlet}
-                  onClick={() => onSelectOutlet?.(item.outlet)}
+                  onClick={() => !effectiveLockedOutlet && onSelectOutlet?.(item.outlet)}
                   className={`p-4 rounded-2xl border bg-gradient-to-br ${styles} shadow-lg cursor-pointer hover:scale-[1.01] transition-all`}
                 >
                   <div className="flex items-center justify-between">
@@ -922,7 +928,7 @@ export const RegionalOutletReviewTable: React.FC<Props> = ({
                       </span>
                     </td>
                     <td
-                      onClick={() => onSelectOutlet?.(r.outlet)}
+                      onClick={() => !effectiveLockedOutlet && onSelectOutlet?.(r.outlet)}
                       className="sticky left-[52px] z-10 bg-slate-900 px-4 py-3 border-r border-white/10 cursor-pointer hover:text-amber-300"
                     >
                       <div className="font-black text-white text-xs">{r.outlet}</div>

@@ -54,7 +54,7 @@ const StaffInputRow: React.FC<{
   date: string;
   outlet?: string;
   calculateOT: (inTime: string, outTime: string, brk: number, notesStr?: string) => any;
-  onUpdate: (data: Partial<AppState>) => void;
+  onUpdate: (data: Partial<AppState>, arg2?: any, priority?: boolean) => void;
   data: AppState;
 }> = ({ staff, date, outlet, calculateOT, onUpdate, data }) => {
   const [inTime, setInTime] = useState("08:00");
@@ -169,7 +169,7 @@ const StaffInputRow: React.FC<{
       newEntry,
     ];
 
-    onUpdate({ dailyOvertime: updatedDailyOT });
+    onUpdate({ dailyOvertime: updatedDailyOT }, undefined, true);
     setIsSaved(true);
     setTimeout(() => setIsSaved(false), 2000);
   };
@@ -377,7 +377,7 @@ const StaffInputRow: React.FC<{
 
 interface Props {
   data: AppState;
-  onUpdate: (data: Partial<AppState>) => void;
+  onUpdate: (data: Partial<AppState>, arg2?: any, priority?: boolean) => void;
   selectedDate: string;
   selectedOutlet?: string;
   filterMonth?: string | number;
@@ -519,7 +519,7 @@ const OvertimeModule: React.FC<Props> = ({
     });
 
     updatedDailyOT[localDate] = dayEntries;
-    onUpdate({ dailyOvertime: updatedDailyOT });
+    onUpdate({ dailyOvertime: updatedDailyOT }, undefined, true);
     setShowSuccess(true);
     setTimeout(() => setShowSuccess(false), 2000);
   };

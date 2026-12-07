@@ -2,9 +2,14 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { auth } from '../firebase';
 import { GoogleAuthProvider, signInWithPopup, onAuthStateChanged, User } from 'firebase/auth';
 import { Outlet, ModuleType, OutletConfig, Presence } from '../types';
-import { OUTLETS, getActiveOutletConfigs } from '../constants';
-import { safeStorage, safeSessionStorage, safeWindow } from '../lib/safeStorage';
+import { OUTLETS, getActiveOutletConfigs, normalizeOutletKey } from '../constants';
+import { safeStorage, safeWindow } from '../lib/safeStorage';
 import { OutletControlModal } from './OutletControlModal';
+import {
+  startPresenceListener,
+  checkAndClaimSessionLock,
+  getOrCreateTabSessionId
+} from '../services/cloudService';
 
 interface Props {
   onLogin: (email: string, outlet: Outlet) => void;
@@ -38,6 +43,7 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
     return groups;
   }, [outletConfigs]);
 
+  const tabSessionId = useMemo(() => getOrCreateTabSessionId(), []);
   const savedOutlet = (safeStorage.getItem('BARN_SELECTED_OUTLET') as Outlet) || '';
   const savedEmail = safeStorage.getItem('MANUAL_USER_EMAIL') || safeStorage.getItem('BARN_USER_SESSION') || '';
 
@@ -47,6 +53,7 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
   const [loginOnlineUsers, setLoginOnlineUsers] = useState<Presence[]>([]);
   const [loginOfflineUsers, setLoginOfflineUsers] = useState<Presence[]>([]);
   const [showPresencePanel, setShowPresencePanel] = useState<boolean>(true);
+  const [lockWarningMsg, setLockWarningMsg] = useState<string>('');
   const anonymousAuthDisabledRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -54,8 +61,6 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
       setFirebaseUser(user);
       if (user && user.email) {
         setEmailInput(user.email);
-        safeStorage.setItem('MANUAL_USER_EMAIL', user.email);
-        safeStorage.setItem('BARN_USER_SESSION', user.email);
         if (user.photoURL) safeStorage.setItem('BARN_USER_PHOTO', user.photoURL);
         if (user.displayName) safeStorage.setItem('BARN_USER_NAME', user.displayName);
       } else if (!user) {
@@ -68,81 +73,109 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
   const manualEmail = safeStorage.getItem('MANUAL_USER_EMAIL') || emailInput || '';
   const activeSessionEmail = (firebaseUser && firebaseUser.email) || manualEmail || '';
 
-  // Poll Online & Offline users via server API (zero Firestore reads, paused when tab hidden)
+  // Subscribe to online/offline users via Firestore onSnapshot + Server /api/presence (without claiming a lock on login screen)
   useEffect(() => {
-    let tabId = safeSessionStorage.getItem('SH_TAB_SESSION_ID');
-    if (!tabId) {
-      tabId = Math.random().toString(36).substring(2, 9);
-      safeSessionStorage.setItem('SH_TAB_SESSION_ID', tabId);
-    }
+    let firestoreOnline: Presence[] = [];
+    let firestoreOffline: Presence[] = [];
+    let serverOnline: Presence[] = [];
+    let serverOffline: Presence[] = [];
 
-    const pingLoginPresence = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const emailToPing = (activeSessionEmail || '').toLowerCase().trim();
-      if (!emailToPing || !emailToPing.includes('@')) return;
-      try {
-        await fetch('/api/presence', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            uid: `${auth.currentUser?.uid || emailToPing}_${tabId}`,
-            email: emailToPing,
-            outlet: selectedOutlet || 'HALAMAN LOGIN',
-            photoURL: firebaseUser?.photoURL || safeStorage.getItem('BARN_USER_PHOTO') || '',
-            displayName: firebaseUser?.displayName || safeStorage.getItem('BARN_USER_NAME') || emailToPing.split('@')[0]
-          })
-        });
-      } catch {}
-    };
-
-    const loadPresence = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const publishMerged = () => {
       const onlineMap = new Map<string, Presence>();
       const offlineMap = new Map<string, Presence>();
 
-      try {
-        const res = await fetch('/api/presence');
-        if (res.ok) {
-          const d = await res.json();
-          if (Array.isArray(d.users)) {
-            d.users.forEach((u: Presence) => {
-              const em = (u.email || '').toLowerCase().trim();
-              if (em) onlineMap.set(em, { ...u, email: em, status: 'ONLINE' });
-            });
-          }
-          if (Array.isArray(d.offlineUsers)) {
-            d.offlineUsers.forEach((u: Presence) => {
-              const em = (u.email || '').toLowerCase().trim();
-              if (em && !onlineMap.has(em)) offlineMap.set(em, { ...u, email: em, status: 'OFFLINE' });
-            });
-          }
+      const addOnline = (u: Presence) => {
+        const em = (u.email || '').toLowerCase().trim();
+        if (!em || em.endsWith('@guest.local')) return;
+        offlineMap.delete(em);
+        const prev = onlineMap.get(em);
+        if (!prev || (u.timestamp || 0) >= (prev.timestamp || 0)) {
+          onlineMap.set(em, { ...u, email: em, status: 'ONLINE' });
         }
-      } catch {}
+      };
+
+      const addOffline = (u: Presence) => {
+        const em = (u.email || '').toLowerCase().trim();
+        if (!em || em.endsWith('@guest.local') || onlineMap.has(em)) return;
+        const prev = offlineMap.get(em);
+        if (!prev || (u.timestamp || 0) >= (prev.timestamp || 0)) {
+          offlineMap.set(em, { ...u, email: em, status: 'OFFLINE' });
+        }
+      };
+
+      serverOnline.forEach(addOnline);
+      firestoreOnline.forEach(addOnline);
+      serverOffline.forEach(addOffline);
+      firestoreOffline.forEach(addOffline);
 
       setLoginOnlineUsers(Array.from(onlineMap.values()));
       setLoginOfflineUsers(Array.from(offlineMap.values()));
     };
 
-    pingLoginPresence();
-    loadPresence();
-    const pingTimer = setInterval(pingLoginPresence, 8000);
-    const pollTimer = setInterval(loadPresence, 8000);
+    const unsubFirestore = startPresenceListener((onList, offList) => {
+      firestoreOnline = onList;
+      firestoreOffline = offList;
+      publishMerged();
+    });
+
+    const loadServerPresence = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const res = await fetch('/api/presence');
+        if (res.ok) {
+          const d = await res.json();
+          serverOnline = Array.isArray(d.users) ? d.users : [];
+          serverOffline = Array.isArray(d.offlineUsers) ? d.offlineUsers : [];
+          publishMerged();
+        }
+      } catch {}
+    };
+
+    loadServerPresence();
+    const pollTimer = setInterval(loadServerPresence, 6000);
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        pingLoginPresence();
-        loadPresence();
+        loadServerPresence();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      clearInterval(pingTimer);
+      unsubFirestore();
       clearInterval(pollTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [activeSessionEmail, selectedOutlet, firebaseUser?.photoURL, firebaseUser?.displayName]);
+  }, []);
+
+  // Map occupied outlets & emails from other active sessions
+  const occupiedOutletsMap = useMemo(() => {
+    const map = new Map<string, Presence>();
+    loginOnlineUsers.forEach((u) => {
+      if (u.tabSessionId && u.tabSessionId === tabSessionId) return;
+      const rawOutlet = (u.outlet || '').trim().toUpperCase();
+      if (!rawOutlet || rawOutlet === 'ALL' || rawOutlet === 'SEMUA OUTLET' || rawOutlet === 'REGIONAL VIEW' || rawOutlet === 'HALAMAN LOGIN') return;
+      const canon = normalizeOutletKey(rawOutlet);
+      if (canon) map.set(canon, u);
+    });
+    return map;
+  }, [loginOnlineUsers, tabSessionId]);
+
+  const occupiedEmailHolder = useMemo(() => {
+    const cleanEmail = (emailInput.trim() || activeSessionEmail || '').toLowerCase();
+    if (!cleanEmail) return null;
+    return loginOnlineUsers.find(
+      (u) => u.email?.toLowerCase().trim() === cleanEmail && (!u.tabSessionId || u.tabSessionId !== tabSessionId)
+    ) || null;
+  }, [loginOnlineUsers, emailInput, activeSessionEmail, tabSessionId]);
+
+  const occupiedOutletHolder = useMemo(() => {
+    if (!selectedOutlet) return null;
+    const canon = normalizeOutletKey(selectedOutlet);
+    return canon ? occupiedOutletsMap.get(canon) || null : null;
+  }, [selectedOutlet, occupiedOutletsMap]);
 
   const handleLoginSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    setLockWarningMsg('');
     if (!selectedOutlet) {
       showToast?.('Silakan pilih outlet terlebih dahulu.', 'error');
       return;
@@ -175,6 +208,24 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
         }
       }
 
+      const photo = firebaseUser?.photoURL || safeStorage.getItem('BARN_USER_PHOTO') || '';
+      const displayName = firebaseUser?.displayName || safeStorage.getItem('BARN_USER_NAME') || cleanEmail.split('@')[0];
+
+      const lockResult = await checkAndClaimSessionLock({
+        email: cleanEmail,
+        outlet: selectedOutlet,
+        tabSessionId,
+        photoURL: photo,
+        displayName
+      });
+
+      if (!lockResult.allowed) {
+        const msg = lockResult.message || 'Email atau outlet ini sedang aktif digunakan oleh sesi lain.';
+        setLockWarningMsg(msg);
+        showToast?.(msg, 'error');
+        return;
+      }
+
       safeStorage.setItem('MANUAL_USER_EMAIL', cleanEmail);
       safeStorage.setItem('BARN_USER_SESSION', cleanEmail);
       safeStorage.setItem('BARN_SELECTED_OUTLET', selectedOutlet);
@@ -189,6 +240,7 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
   const handleGoogleLogin = async () => {
     setLoading(true);
     setNetworkError(false);
+    setLockWarningMsg('');
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
@@ -198,18 +250,46 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
         const userEmail = result.user.email.toLowerCase();
         const photo = result.user.photoURL || '';
         const name = result.user.displayName || '';
-        if (photo) safeStorage.setItem('BARN_USER_PHOTO', photo);
-        if (name) safeStorage.setItem('BARN_USER_NAME', name);
-        setEmailInput(userEmail);
-        safeStorage.setItem('MANUAL_USER_EMAIL', userEmail);
-        safeStorage.setItem('BARN_USER_SESSION', userEmail);
-        
+
+        const existingHolder = loginOnlineUsers.find(
+          (u) => u.email?.toLowerCase().trim() === userEmail && (!u.tabSessionId || u.tabSessionId !== tabSessionId)
+        );
+        if (existingHolder) {
+          const msg = `Email ${userEmail} sedang aktif digunakan pada sesi lain (${existingHolder.outlet || 'Aplikasi'}). Satu email hanya boleh login 1x secara bersamaan.`;
+          setLockWarningMsg(msg);
+          showToast?.(msg, 'error');
+          return;
+        }
+
         if (selectedOutlet) {
+          const lockResult = await checkAndClaimSessionLock({
+            email: userEmail,
+            outlet: selectedOutlet,
+            tabSessionId,
+            photoURL: photo,
+            displayName: name || userEmail.split('@')[0]
+          });
+          if (!lockResult.allowed) {
+            const msg = lockResult.message || 'Email atau outlet ini sedang aktif digunakan.';
+            setLockWarningMsg(msg);
+            showToast?.(msg, 'error');
+            return;
+          }
+          if (photo) safeStorage.setItem('BARN_USER_PHOTO', photo);
+          if (name) safeStorage.setItem('BARN_USER_NAME', name);
+          setEmailInput(userEmail);
+          safeStorage.setItem('MANUAL_USER_EMAIL', userEmail);
+          safeStorage.setItem('BARN_USER_SESSION', userEmail);
           safeStorage.setItem('BARN_SELECTED_OUTLET', selectedOutlet);
           showToast?.(`Login Google berhasil! Membuka ${selectedOutlet}...`, 'success');
           onLogin(userEmail, selectedOutlet as Outlet);
           return;
         } else {
+          if (photo) safeStorage.setItem('BARN_USER_PHOTO', photo);
+          if (name) safeStorage.setItem('BARN_USER_NAME', name);
+          setEmailInput(userEmail);
+          safeStorage.setItem('MANUAL_USER_EMAIL', userEmail);
+          safeStorage.setItem('BARN_USER_SESSION', userEmail);
           showToast?.('Berhasil masuk via Google! Silakan pilih outlet Anda untuk melanjutkan.', 'success');
         }
       }
@@ -249,10 +329,10 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
     const priorEmail = firebaseUser?.email || emailInput;
     if (priorEmail) {
       try {
-        fetch(`/api/presence/logout?email=${encodeURIComponent(priorEmail)}`, {
+        fetch(`/api/presence/logout?email=${encodeURIComponent(priorEmail)}&tabSessionId=${encodeURIComponent(tabSessionId)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: priorEmail }),
+          body: JSON.stringify({ email: priorEmail, tabSessionId }),
           keepalive: true
         }).catch(() => {});
       } catch {}
@@ -272,6 +352,7 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
     setFirebaseUser(null);
     setEmailInput('');
     setSelectedOutlet('');
+    setLockWarningMsg('');
     showToast?.('Sesi telah direset. Silakan login kembali dengan akun baru.', 'info');
   };
 
@@ -446,18 +527,25 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
             </label>
             <select 
               value={selectedOutlet}
-              onChange={(e) => setSelectedOutlet(e.target.value as Outlet)}
+              onChange={(e) => {
+                setSelectedOutlet(e.target.value as Outlet);
+                setLockWarningMsg('');
+              }}
               className="w-full bg-slate-900 border border-white/10 rounded-2xl p-3.5 text-white font-bold text-sm outline-none focus:ring-2 ring-purple-500 transition-all font-sans cursor-pointer"
               required
             >
               <option value="">-- Pilih Outlet Anda --</option>
               {(Object.entries(groupedOutlets) as [string, OutletConfig[]][]).map(([area, list]) => (
                 <optgroup key={area} label={`📍 ${area}`} className="bg-slate-950 text-indigo-400 font-black">
-                  {list.map(cfg => (
-                    <option key={cfg.name} value={cfg.name} className="bg-slate-900 text-white font-bold">
-                      {cfg.name}
-                    </option>
-                  ))}
+                  {list.map(cfg => {
+                    const canonName = normalizeOutletKey(cfg.name);
+                    const holder = canonName ? occupiedOutletsMap.get(canonName) : undefined;
+                    return (
+                      <option key={cfg.name} value={cfg.name} className="bg-slate-900 text-white font-bold">
+                        {cfg.name}{holder ? ` 🔒 (${holder.displayName || holder.email})` : ''}
+                      </option>
+                    );
+                  })}
                 </optgroup>
               ))}
             </select>
@@ -472,7 +560,10 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
               <input 
                 type="email"
                 value={emailInput}
-                onChange={(e) => setEmailInput(e.target.value)}
+                onChange={(e) => {
+                  setEmailInput(e.target.value);
+                  setLockWarningMsg('');
+                }}
                 placeholder="contoh@gmail.com"
                 className="w-full bg-slate-900 border border-white/10 rounded-2xl p-3.5 pr-10 text-white font-bold text-sm outline-none focus:ring-2 ring-purple-500 transition-all font-sans"
                 required
@@ -483,10 +574,25 @@ const LoginModule: React.FC<Props> = ({ onLogin, onPublicView, isFullScreen, onT
             </div>
           </div>
 
+          {/* Lock Warning Banner for Single Email / Single Outlet Enforcement */}
+          {(occupiedEmailHolder || occupiedOutletHolder || lockWarningMsg) && (
+            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-left space-y-1">
+              <div className="flex items-center gap-2 text-rose-300 text-[10px] font-black uppercase tracking-wider">
+                <i className="fas fa-lock text-rose-400"></i>
+                <span>Akses Terkunci</span>
+              </div>
+              <p className="text-[11px] font-bold text-rose-200 leading-relaxed">
+                {lockWarningMsg || (occupiedEmailHolder
+                  ? `Email ${occupiedEmailHolder.email} sedang aktif digunakan di ${occupiedEmailHolder.outlet || 'sesi lain'}. 1 email hanya boleh login 1x.`
+                  : `Outlet ${selectedOutlet} sedang dibuka oleh ${occupiedOutletHolder?.displayName || occupiedOutletHolder?.email}. 1 outlet hanya boleh dibuka 1 user.`)}
+              </p>
+            </div>
+          )}
+
           {/* Primary Submit Button */}
           <button 
             type="submit"
-            disabled={loading || !selectedOutlet}
+            disabled={loading || !selectedOutlet || Boolean(occupiedEmailHolder) || Boolean(occupiedOutletHolder)}
             className="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-900/60 disabled:text-slate-500 text-white font-black text-xs uppercase tracking-widest shadow-xl transition-all flex items-center justify-center gap-2.5 active:scale-95 border border-indigo-400/30 cursor-pointer"
           >
             {loading ? (

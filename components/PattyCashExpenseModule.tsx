@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, LedgerItem, Outlet } from '../types';
-import { OUTLETS, INITIAL_STATE, normalizeOutletKey } from '../constants';
+import { OUTLETS, INITIAL_STATE, normalizeOutletKey, resolveLockedOutlet } from '../constants';
 import { safeStorage, safeWindow, safeClipboard, getScopedStorageItem, setScopedStorageItem } from '../lib/safeStorage';
 import ShareActions from './ShareActions';
 import ExcelJS from 'exceljs';
@@ -115,9 +115,13 @@ export const PattyCashExpenseModule: React.FC<Props> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIdx);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
-  const defaultOutlet = isRegionalView 
-    ? (propSelectedOutlet || 'ALL')
-    : (propSelectedOutlet || (data as any)?.outlet || '');
+  const effectiveLockedOutlet = resolveLockedOutlet(allMonthlyData, propSelectedOutlet);
+
+  const defaultOutlet = effectiveLockedOutlet
+    ? effectiveLockedOutlet
+    : isRegionalView
+      ? (propSelectedOutlet || 'ALL')
+      : (propSelectedOutlet || (data as any)?.outlet || '');
 
   const [activeOutlet, setActiveOutlet] = useState<string>(defaultOutlet);
   const [moduleTab, setModuleTab] = useState<'REGIONAL_RECAP' | 'INPUT' | 'MATRIX' | 'FULL_DATE'>(
@@ -186,12 +190,14 @@ export const PattyCashExpenseModule: React.FC<Props> = ({
   }, [inputDate]);
 
   React.useEffect(() => {
-    if (!isRegionalView && propSelectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setActiveOutlet(effectiveLockedOutlet);
+    } else if (!isRegionalView && propSelectedOutlet) {
       setActiveOutlet(propSelectedOutlet);
     } else if (isRegionalView) {
       setActiveOutlet(propSelectedOutlet || 'ALL');
     }
-  }, [propSelectedOutlet, isRegionalView]);
+  }, [propSelectedOutlet, isRegionalView, effectiveLockedOutlet]);
 
   const monthPrefix = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth];
@@ -1619,7 +1625,7 @@ Leader In Charge : ${prLeader || ''}
       </div>
 
       {/* REGIONAL OUTLET FILTER PILLS (Only for Regional view) */}
-      {isRegionalView && (
+      {isRegionalView && !effectiveLockedOutlet && (
         <div className="flex flex-wrap gap-2 bg-slate-900/40 p-2.5 rounded-2xl border border-white/5 no-print">
           <button
             onClick={() => setActiveOutlet('ALL')}

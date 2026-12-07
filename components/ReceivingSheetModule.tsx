@@ -8,7 +8,7 @@ import { saveAs } from 'file-saver';
 
 interface Props {
   data?: AppState;
-  onUpdate?: (updater: (prev: AppState) => AppState) => void;
+  onUpdate?: (updater: (prev: AppState) => AppState, priority?: boolean) => void;
   showToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
   allMonthlyData?: Record<string, AppState>;
   filters?: any;
@@ -224,7 +224,7 @@ const ReceivingSheetModule: React.FC<Props> = ({
           ...prev,
           customSuppliers: updated
         };
-      });
+      }, true);
     }
 
     try {
@@ -247,7 +247,7 @@ const ReceivingSheetModule: React.FC<Props> = ({
       onUpdate(prev => ({
         ...prev,
         customSuppliers: (prev.customSuppliers || []).filter(s => s.id !== supplierId)
-      }));
+      }), true);
     }
     try {
       const existingRaw = safeStorage.getItem('APP_CUSTOM_SUPPLIERS');
@@ -747,7 +747,7 @@ const ReceivingSheetModule: React.FC<Props> = ({
         marketingKol: inputMarketingKol
       };
       return next;
-    });
+    }, true);
 
     try {
       const outletScope = normalizeOutletKey(selectedOutlet || data?.outlet);
@@ -787,7 +787,7 @@ const ReceivingSheetModule: React.FC<Props> = ({
         actualNonCommodity: inputActualNonCommodity
       };
       return next;
-    });
+    }, true);
     showToast?.("Data Realisasi 4 Kategori Cost berhasil diperbarui.", "success");
     setShowCategoryModal(false);
   };

@@ -10,7 +10,7 @@ interface Props {
   filters: { startDate: string; month: number; year: number; outlet: string };
   selectedOutlet: string;
   division?: string;
-  onUpdate?: (partial: Partial<AppState>) => void;
+  onUpdate?: (partial: Partial<AppState>, priority?: boolean) => void;
   showToast?: (msg: string, type?: string) => void;
 }
 
@@ -41,7 +41,7 @@ const OvertimeRekapanModule: React.FC<Props> = ({ data, allMonthlyData, filters,
     const valNum = targetVal !== undefined ? targetVal : budgetAvgHours;
     setBudgetAvgInput(String(valNum));
     if (onUpdate) {
-      onUpdate({ budgetAvgOvertimeHours: valNum });
+      onUpdate({ budgetAvgOvertimeHours: valNum }, true);
     }
     if (showToast) {
       showToast(`Budget Avg Overtime berhasil disimpan: ${valNum} Jam / Staff`, 'success');

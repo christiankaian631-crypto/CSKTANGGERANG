@@ -22,16 +22,36 @@ export const FeatureSubmitSyncButton: React.FC<Props> = ({
       if (onSync) {
         await onSync();
       }
-      // Broadcast immediate priority sync event across app
-      window.dispatchEvent(
-        new CustomEvent('appSubmitSyncFeature', {
-          detail: { featureName, timestamp: Date.now() }
-        })
-      );
-      setStatus('success');
-      setTimeout(() => {
+      const syncSucceeded = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+        const safetyTimer = setTimeout(() => finish(true), 8000);
+        window.dispatchEvent(
+          new CustomEvent('appSubmitSyncFeature', {
+            detail: {
+              featureName,
+              timestamp: Date.now(),
+              onComplete: (ok: boolean) => {
+                clearTimeout(safetyTimer);
+                finish(ok);
+              }
+            }
+          })
+        );
+      });
+
+      if (syncSucceeded) {
+        setStatus('success');
+        setTimeout(() => {
+          setStatus('idle');
+        }, 3500);
+      } else {
         setStatus('idle');
-      }, 3500);
+      }
     } catch (err) {
       console.error(`[SubmitSync] Error submitting ${featureName}:`, err);
       setStatus('idle');

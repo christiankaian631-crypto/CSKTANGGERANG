@@ -29,7 +29,7 @@ interface Props {
   data: AppState;
   selectedDate?: string;
   selectedOutlet?: Outlet;
-  onUpdate: (updatedData: Partial<AppState>) => void;
+  onUpdate: (updatedData: Partial<AppState>, priority?: boolean) => void;
   showToast?: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   allMonthlyData?: Record<string, AppState>;
   filterMonth?: string;
@@ -588,7 +588,7 @@ export const CogsModule: React.FC<Props> = ({
       ...(data.monthlyCogsData || {}),
       [monthKey]: updatedMonthlyCogs
     };
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     if (showToast) {
       showToast('Alokasi belanja supplier per divisi berhasil disimpan ke COGS!', 'success');
     }
@@ -1955,7 +1955,7 @@ export const CogsModule: React.FC<Props> = ({
       ...(data.monthlyCogsData || {}),
       [monthKey]: updatedMonthlyCogs
     };
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     if (showToast) {
       showToast(`Tabel Strategi Target Sales (${percepatanPercent}% Percepatan / ${penyeimbangPercent}% Penyeimbang) berhasil disimpan!`, 'success');
     }
@@ -2038,7 +2038,7 @@ ${sc.isRecorded ? `- Realisasi Total Sales : Rp.${sc.actualTotal.toLocaleString(
       ...(data.monthlyCogsData || {}),
       [monthKey]: updatedMonthlyCogs
     };
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     if (showToast) {
       showToast('Pengaturan persentase alokasi sisa budget belanja divisi berhasil disimpan!', 'success');
     }
@@ -2086,7 +2086,7 @@ ${sc.isRecorded ? `- Realisasi Total Sales : Rp.${sc.actualTotal.toLocaleString(
       [monthKey]: updatedMonthlyCogs
     };
 
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     setIsConfigOpen(false);
     if (showToast) {
       showToast('Parameter COGS & Budget Belanja berhasil disimpan!', 'success');
@@ -2124,7 +2124,7 @@ ${sc.isRecorded ? `- Realisasi Total Sales : Rp.${sc.actualTotal.toLocaleString(
       ...(data.monthlyCogsData || {}),
       [monthKey]: updatedMonthlyCogs
     };
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     if (showToast) {
       showToast(`Stok Awal (Opening Inventory) Rp ${openingInventory.toLocaleString('id-ID')} berhasil disubmit & disimpan!`, 'success');
     }
@@ -2162,7 +2162,7 @@ ${sc.isRecorded ? `- Realisasi Total Sales : Rp.${sc.actualTotal.toLocaleString(
       ...(data.monthlyCogsData || {}),
       [monthKey]: updatedMonthlyCogs
     };
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     if (showToast) {
       showToast(`Persentase Stok Akhir ${closingInvPercent}% (Rp ${closingInventory.toLocaleString('id-ID')}) berhasil disubmit & disimpan!`, 'success');
     }
@@ -2201,7 +2201,7 @@ ${sc.isRecorded ? `- Realisasi Total Sales : Rp.${sc.actualTotal.toLocaleString(
       ...(data.monthlyCogsData || {}),
       [monthKey]: updatedMonthlyCogs
     };
-    onUpdate({ monthlyCogsData: newMonthlyCogsData });
+    onUpdate({ monthlyCogsData: newMonthlyCogsData }, true);
     if (showToast) {
       showToast(`Stok Awal Rp ${openingInventory.toLocaleString('id-ID')} & Persentase Stok Akhir ${closingInvPercent}% (Rp ${closingInventory.toLocaleString('id-ID')}) berhasil disimpan!`, 'success');
     }
@@ -2798,7 +2798,7 @@ ${calculationModel.divisionList.map(div => `- ${div.name} (${div.percent}%) Dari
         ...(data?.monthlyCogsData || {}),
         [monthKey]: updated
       }
-    });
+    }, true);
     if (showToast) showToast('Target Budget Alokasi Belanja berhasil disimpan!', 'success');
   };
 

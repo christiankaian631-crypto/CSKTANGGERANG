@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, LedgerItem, Outlet } from '../types';
-import { OUTLETS, INITIAL_STATE, getAreaForOutlet, getActiveOutletNames, findOutletData, getOutletMonthData, extractAllGSIEntries, normalizeOutletKey } from '../constants';
+import { OUTLETS, INITIAL_STATE, getAreaForOutlet, getActiveOutletNames, findOutletData, getOutletMonthData, extractAllGSIEntries, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import { motion, AnimatePresence } from 'motion/react';
 import ExcelJS from 'exceljs';
 import ShareActions from './ShareActions';
@@ -43,20 +43,26 @@ export const SummaryReportModule: React.FC<Props> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIdx);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
+  const effectiveLockedOutlet = resolveLockedOutlet(allMonthlyData, propSelectedOutlet);
+
   // In outlet mode (isRegionalView=false), strictly lock to propSelectedOutlet (outlet logged in)
-  const defaultOutlet = isRegionalView 
-    ? (propSelectedOutlet || 'ALL')
-    : (propSelectedOutlet || (data as any)?.outlet || '');
+  const defaultOutlet = effectiveLockedOutlet
+    ? effectiveLockedOutlet
+    : isRegionalView
+      ? (propSelectedOutlet || 'ALL')
+      : (propSelectedOutlet || (data as any)?.outlet || '');
 
   const [activeOutlet, setActiveOutlet] = useState<string>(defaultOutlet);
 
   React.useEffect(() => {
-    if (!isRegionalView && propSelectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setActiveOutlet(effectiveLockedOutlet);
+    } else if (!isRegionalView && propSelectedOutlet) {
       setActiveOutlet(propSelectedOutlet);
     } else if (isRegionalView) {
       setActiveOutlet(propSelectedOutlet || 'ALL');
     }
-  }, [propSelectedOutlet, isRegionalView]);
+  }, [propSelectedOutlet, isRegionalView, effectiveLockedOutlet]);
 
   const [activeSection, setActiveSection] = useState<'ALL' | 'REKAPAN_SUMMARY' | 'RATIOS' | 'COGS' | 'EXPENSES' | 'ENERGY' | 'FLOOR' | 'SUPPLIER' | 'LEDGERS' | 'MATRIX'>('ALL');
 
@@ -164,10 +170,12 @@ export const SummaryReportModule: React.FC<Props> = ({
 
   // Calculate detailed summary per outlet (Strictly single outlet for login session, or all outlets for Regional)
   const outletSummaries = useMemo(() => {
-    const allKnownOutlets = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(allMonthlyData || {})]));
-    const targetOutlets = isRegionalView
-      ? (activeOutlet === 'ALL' || !activeOutlet ? allKnownOutlets : [activeOutlet])
-      : [activeOutlet];
+    const allKnownOutlets = getScopedRegionalOutletNames(allMonthlyData, effectiveLockedOutlet, propSelectedOutlet);
+    const targetOutlets = effectiveLockedOutlet
+      ? [effectiveLockedOutlet]
+      : isRegionalView
+        ? (activeOutlet === 'ALL' || !activeOutlet ? allKnownOutlets : [activeOutlet])
+        : [activeOutlet];
 
     return targetOutlets.map(outletName => {
       const state = getOutletMonthState(outletName);
@@ -411,7 +419,7 @@ export const SummaryReportModule: React.FC<Props> = ({
 
   // Aggregated summary recap items for ALL OUTLETS
   const allOutletsRecapItems = useMemo<OutletSummaryRecapItem[]>(() => {
-    const allKnownOutlets = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(allMonthlyData || {})]));
+    const allKnownOutlets = getScopedRegionalOutletNames(allMonthlyData, effectiveLockedOutlet, propSelectedOutlet);
     return allKnownOutlets.map((outletName, idx) => {
       const state = getOutletMonthState(outletName);
       
@@ -1493,7 +1501,7 @@ export const SummaryReportModule: React.FC<Props> = ({
       </div>
 
       {/* OUTLET SELECTOR PILLS (HANYA DITAMPILKAN DI HALAMAN REGIONAL) */}
-      {isRegionalView && (
+      {isRegionalView && !effectiveLockedOutlet && (
         <div className="flex flex-wrap gap-2 bg-slate-900/40 p-2.5 rounded-2xl border border-white/5 no-print">
           <button
             onClick={() => setActiveOutlet('ALL')}
@@ -1559,7 +1567,8 @@ export const SummaryReportModule: React.FC<Props> = ({
             monthName={monthName}
             selectedYear={selectedYear}
             selectedMonth={selectedMonth}
-            onSelectOutlet={(o) => setActiveOutlet(o)}
+            selectedOutlet={effectiveLockedOutlet || activeOutlet}
+            onSelectOutlet={effectiveLockedOutlet ? undefined : (o) => setActiveOutlet(o)}
             showToast={showToast}
           />
         )}

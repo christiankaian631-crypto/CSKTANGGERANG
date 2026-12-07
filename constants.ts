@@ -858,4 +858,44 @@ export const saveStoredCustomSuppliers = (suppliers: CustomSupplier[]) => {
   } catch (e) {}
 };
 
+export const resolveLockedOutlet = (
+  allOutletsData?: Record<string, any> | null,
+  selectedOutlet?: string,
+  lockedOutlet?: string
+): string => {
+  if (lockedOutlet && lockedOutlet !== 'ALL') {
+    return normalizeOutletKey(lockedOutlet);
+  }
+  const keys = Object.keys(allOutletsData || {});
+  if (
+    keys.length === 1 &&
+    selectedOutlet &&
+    selectedOutlet !== 'ALL' &&
+    normalizeOutletKey(keys[0]) === normalizeOutletKey(selectedOutlet)
+  ) {
+    return normalizeOutletKey(selectedOutlet);
+  }
+  return '';
+};
+
+export const getScopedRegionalOutletNames = (
+  allOutletsData?: Record<string, any> | null,
+  lockedOutlet?: string,
+  selectedOutlet?: string,
+  configs?: OutletConfig[]
+): string[] => {
+  const effectiveLocked = resolveLockedOutlet(allOutletsData, selectedOutlet, lockedOutlet);
+  if (effectiveLocked) {
+    return [effectiveLocked];
+  }
+  const activeNames = getActiveOutletNames(configs);
+  const fromData = Object.keys(allOutletsData || {});
+  const combined = Array.from(new Set([...activeNames, ...fromData]));
+  return combined.filter(name => {
+    const d = findOutletData(allOutletsData || {}, name);
+    return !d || !d.isDeleted;
+  });
+};
+
+
 

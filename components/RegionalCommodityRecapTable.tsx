@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, Outlet, LedgerItem } from '../types';
-import { OUTLETS, REGIONAL_AREAS, MONTHS, getAreaForOutlet, getActiveOutletNames, findOutletData, normalizeOutletKey } from '../constants';
+import { OUTLETS, REGIONAL_AREAS, MONTHS, getAreaForOutlet, getActiveOutletNames, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 
@@ -68,9 +68,14 @@ export const RegionalCommodityRecapTable: React.FC<Props> = ({
   const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const daysInMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
 
+  const effectiveLockedOutlet = useMemo(
+    () => resolveLockedOutlet(allOutletsData, selectedOutlet),
+    [allOutletsData, selectedOutlet]
+  );
+
   // Compile commodity data for each outlet
   const outletRows: CommodityOutletRow[] = useMemo(() => {
-    const activeNames = getActiveOutletNames();
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, undefined, selectedOutlet);
     return activeNames.map(outletName => {
       const canonOutlet = normalizeOutletKey(outletName);
       const isSessionOutletMatch = Boolean(data?.outlet && normalizeOutletKey(data.outlet) === canonOutlet);
@@ -235,8 +240,8 @@ export const RegionalCommodityRecapTable: React.FC<Props> = ({
   // Filtered rows
   const filteredRows = useMemo(() => {
     return outletRows.filter(row => {
-      if (localArea !== 'ALL' && row.area !== localArea) return false;
-      if (selectedOutlet && selectedOutlet !== 'ALL' && row.outlet !== selectedOutlet) return false;
+      if (!effectiveLockedOutlet && localArea !== 'ALL' && row.area !== localArea) return false;
+      if (selectedOutlet && selectedOutlet !== 'ALL' && normalizeOutletKey(row.outlet) !== normalizeOutletKey(selectedOutlet)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchOutlet = row.outlet.toLowerCase().includes(q);
@@ -246,7 +251,7 @@ export const RegionalCommodityRecapTable: React.FC<Props> = ({
       }
       return true;
     });
-  }, [outletRows, localArea, selectedOutlet, searchQuery]);
+  }, [outletRows, effectiveLockedOutlet, localArea, selectedOutlet, searchQuery]);
 
   // Overall Totals
   const grandTotal = useMemo(() => {
@@ -483,16 +488,18 @@ export const RegionalCommodityRecapTable: React.FC<Props> = ({
           </div>
 
           {/* Area Filter */}
-          <select
-            value={localArea}
-            onChange={e => setLocalArea(e.target.value)}
-            className="px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-bold text-white outline-none focus:border-amber-400 cursor-pointer"
-          >
-            <option value="ALL">Semua Area</option>
-            {Object.keys(REGIONAL_AREAS).map(a => (
-              <option key={a} value={a}>{a}</option>
-            ))}
-          </select>
+          {!effectiveLockedOutlet && (
+            <select
+              value={localArea}
+              onChange={e => setLocalArea(e.target.value)}
+              className="px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-bold text-white outline-none focus:border-amber-400 cursor-pointer"
+            >
+              <option value="ALL">Semua Area</option>
+              {Object.keys(REGIONAL_AREAS).map(a => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+          )}
 
           {/* Search Box */}
           <div className="relative">

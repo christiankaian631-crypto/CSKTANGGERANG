@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { AppState, Outlet, BankingPromoItem } from '../types';
-import { OUTLETS, MONTHS, getStoredBankPromos, getActiveOutletNames, findOutletData } from '../constants';
+import { OUTLETS, MONTHS, getStoredBankPromos, getActiveOutletNames, findOutletData, getScopedRegionalOutletNames, normalizeOutletKey } from '../constants';
 import { safeStorage } from '../lib/safeStorage';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -102,12 +102,17 @@ export const RegionalPromoRecapTable: React.FC<Props> = ({
     return 'OTHER';
   };
 
-  // Filter outlets by area
+  // Filter outlets by outlet / area
   const targetOutlets = useMemo(() => {
-    const activeOutlets = getActiveOutletNames();
+    const activeOutlets = getScopedRegionalOutletNames(allOutletsData, undefined, selectedOutlet);
+    if (selectedOutlet && selectedOutlet !== 'ALL') {
+      const canonSelected = normalizeOutletKey(selectedOutlet);
+      const matched = activeOutlets.filter(o => normalizeOutletKey(o) === canonSelected);
+      return matched.length > 0 ? matched : [canonSelected];
+    }
     if (!selectedArea || selectedArea === 'ALL') return activeOutlets;
     return activeOutlets.filter(o => getAreaForOutlet(o) === selectedArea);
-  }, [selectedArea]);
+  }, [allOutletsData, selectedArea, selectedOutlet]);
 
   // Aggregate master list of all promos (active and historical/inactive)
   const masterPromosList: BankingPromoItem[] = useMemo(() => {
@@ -164,8 +169,7 @@ export const RegionalPromoRecapTable: React.FC<Props> = ({
     }
 
     // Pull from each outlet's data across months
-    const activeOutlets = getActiveOutletNames();
-    activeOutlets.forEach(outletName => {
+    targetOutlets.forEach(outletName => {
       const outletMonths = findOutletData(allOutletsData, outletName) || {};
       const mData = outletMonths[String(selectedMonth)] || outletMonths[selectedMonth] || {};
 

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { getStoredStrategyCatalog, DEFAULT_STRATEGY_MENU_CATALOG, getActiveOutletNames, getAreaForOutlet, MONTHS, findOutletData, normalizeOutletKey } from '../constants';
+import { getStoredStrategyCatalog, DEFAULT_STRATEGY_MENU_CATALOG, getActiveOutletNames, getAreaForOutlet, MONTHS, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import { StrategyMenuItem } from '../types';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -29,6 +29,7 @@ export const RegionalStrategiMenuRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
+  const effectiveLockedOutlet = resolveLockedOutlet(allOutletsData, selectedOutlet);
   const [catalog, setCatalog] = useState<StrategyMenuItem[]>(() => getStoredStrategyCatalog());
   const [searchOutlet, setSearchOutlet] = useState('');
   const [filterShift, setFilterShift] = useState<'ALL' | 'LUNCH' | 'DINNER'>('ALL');
@@ -80,19 +81,20 @@ export const RegionalStrategiMenuRecapTable: React.FC<Props> = ({
 
   // Filter outlets by area and search
   const targetOutlets = useMemo(() => {
-    let list = getActiveOutletNames();
-    if (selectedArea && selectedArea !== 'ALL') {
+    let list = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
+    if (!effectiveLockedOutlet && selectedArea && selectedArea !== 'ALL') {
       list = list.filter(o => getAreaForOutlet(o) === selectedArea);
     }
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      const canonSelected = normalizeOutletKey(selectedOutlet);
+    const target = effectiveLockedOutlet || selectedOutlet;
+    if (target && target !== 'ALL') {
+      const canonSelected = normalizeOutletKey(target);
       list = list.filter(o => normalizeOutletKey(o) === canonSelected);
     }
     if (searchOutlet.trim()) {
       list = list.filter(o => o.toLowerCase().includes(searchOutlet.toLowerCase()));
     }
     return list;
-  }, [selectedArea, selectedOutlet, searchOutlet]);
+  }, [allOutletsData, effectiveLockedOutlet, selectedArea, selectedOutlet, searchOutlet]);
 
   // Aggregate strategy performance per outlet
   const outletSummaries = useMemo(() => {
@@ -594,8 +596,8 @@ export const RegionalStrategiMenuRecapTable: React.FC<Props> = ({
                 outletSummaries.map((o, idx) => (
                   <tr
                     key={o.outletName}
-                    onClick={() => onSelectOutlet?.(o.outletName)}
-                    className="hover:bg-white/[0.03] transition-colors cursor-pointer"
+                    onClick={() => !effectiveLockedOutlet && onSelectOutlet?.(o.outletName)}
+                    className={`hover:bg-white/[0.03] transition-colors ${!effectiveLockedOutlet ? 'cursor-pointer' : ''}`}
                   >
                     <td className="p-3 text-center text-slate-500 font-bold">{idx + 1}</td>
                     <td className="p-3 font-black text-white hover:text-purple-300">

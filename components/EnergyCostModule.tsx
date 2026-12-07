@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AppState, Outlet } from '../types';
-import { OUTLETS } from '../constants';
+import { OUTLETS, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import { toLocalDateStr } from '../lib/dateUtils';
 import { safeClipboard } from '../lib/safeStorage';
 import ShareActions from './ShareActions';
@@ -65,21 +65,27 @@ export const EnergyCostModule: React.FC<Props> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIdx);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
-  const defaultOutlet = isRegionalView 
-    ? (propSelectedOutlet || 'ALL')
-    : (propSelectedOutlet || 'SH THE BARN');
+  const effectiveLockedOutlet = resolveLockedOutlet(allMonthlyData, propSelectedOutlet);
+
+  const defaultOutlet = effectiveLockedOutlet
+    ? effectiveLockedOutlet
+    : isRegionalView
+      ? (propSelectedOutlet || 'ALL')
+      : (propSelectedOutlet || 'SH THE BARN');
 
   const [activeOutlet, setActiveOutlet] = useState<string>(defaultOutlet);
   const [activeTab, setActiveTab] = useState<'INPUT_HARIAN' | 'MATRIX_BULANAN' | 'OUTLET_COMPARISON'>('INPUT_HARIAN');
   const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr(new Date()));
 
   React.useEffect(() => {
-    if (!isRegionalView && propSelectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setActiveOutlet(effectiveLockedOutlet);
+    } else if (!isRegionalView && propSelectedOutlet) {
       setActiveOutlet(propSelectedOutlet);
     } else if (isRegionalView) {
       setActiveOutlet(propSelectedOutlet || 'ALL');
     }
-  }, [propSelectedOutlet, isRegionalView]);
+  }, [propSelectedOutlet, isRegionalView, effectiveLockedOutlet]);
 
   const monthPrefix = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth];
@@ -485,7 +491,8 @@ export const EnergyCostModule: React.FC<Props> = ({
 
   // Outlet comparison data for selected month
   const outletComparisonData = useMemo(() => {
-    return OUTLETS.map(outlet => {
+    const scopedOutlets = getScopedRegionalOutletNames(allMonthlyData, effectiveLockedOutlet, propSelectedOutlet);
+    return scopedOutlets.map(outlet => {
       const state = resolveOutletState(outlet, selectedMonth, selectedYear);
       let elec = 0, water = 0, gas = 0;
       let elecKwh = 0, waterM3 = 0, gasM3 = 0;
@@ -649,7 +656,7 @@ export const EnergyCostModule: React.FC<Props> = ({
         {/* FILTERS & CONTROLS */}
         <div className="flex flex-wrap items-center gap-3">
           {/* Outlet Selector / Badge */}
-          {isRegionalView ? (
+          {isRegionalView && !effectiveLockedOutlet ? (
             <div className="flex items-center gap-2 bg-slate-900/90 p-1.5 rounded-2xl border border-white/10 shadow-lg">
               <span className="text-[9px] font-black uppercase text-slate-400 pl-2">Outlet:</span>
               <select

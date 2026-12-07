@@ -23,7 +23,7 @@ import {
 
 interface Props {
   data: AppState;
-  onUpdate: (field: keyof AppState, val: any) => void;
+  onUpdate: (field: keyof AppState, val: any, priority?: boolean) => void;
   filters: {
     month: string;
     year: string;
@@ -207,7 +207,7 @@ const OutletPerformanceModule: React.FC<Props> = ({ data, onUpdate, filters, sho
       showToast?.('Nilai persentase tidak valid! Harus antara 0% s.d. 100%', 'error');
       return;
     }
-    onUpdate('opexBudgetPercentage', val);
+    onUpdate('opexBudgetPercentage', val, true);
     setIsEditingBudget(false);
     showToast?.(`MTD Budget OPEX berhasil diupdate menjadi ${val}% dari MTD Revenue!`, 'success');
   };
@@ -354,8 +354,8 @@ const OutletPerformanceModule: React.FC<Props> = ({ data, onUpdate, filters, sho
       [monthPrefix]: updated,
     };
 
-    onUpdate('monthlyExpenseCategoryBudgets', newMonthlyMap);
-    onUpdate('expenseCategoryBudgets', updated);
+    onUpdate('monthlyExpenseCategoryBudgets', newMonthlyMap, false);
+    onUpdate('expenseCategoryBudgets', updated, true);
 
     setScopedStorageItem(`EXPENSE_CATEGORY_BUDGETS_${monthPrefix}`, JSON.stringify(updated), outletScope);
 

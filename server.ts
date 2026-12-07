@@ -290,11 +290,12 @@ async function startServer() {
     res.status(200).json({ status: "ok" });
   });
 
-  // In-memory & persisted presence tracker (tanpa snapshot, zero Firestore read/write quota!)
+  // In-memory & persisted presence tracker + strict session lock enforcement
   interface ServerPresenceEntry {
     uid: string;
     email: string;
     outlet: string;
+    tabSessionId?: string;
     lastSeen: string;
     lastOfflineAt?: string;
     status?: 'ONLINE' | 'OFFLINE';
@@ -317,6 +318,51 @@ async function startServer() {
   const knownPresenceDirectory = new Map<string, ServerPresenceEntry>();
   const presenceEvents: ServerPresenceEvent[] = [];
   let presenceEventSeq = 0;
+
+  const isPublicOrNonOutlet = (outletName?: string): boolean => {
+    const raw = (outletName || '').trim().toUpperCase();
+    return !raw || raw === 'ALL' || raw === 'SEMUA OUTLET' || raw === 'REGIONAL VIEW' || raw === 'HALAMAN LOGIN';
+  };
+
+  const isSameTabSession = (entry: ServerPresenceEntry, tabSessionId?: string, key?: string): boolean => {
+    if (tabSessionId && entry.tabSessionId) {
+      return entry.tabSessionId === tabSessionId;
+    }
+    if (key && entry.uid) {
+      return entry.uid === key;
+    }
+    return false;
+  };
+
+  const findLockConflict = (
+    cleanEmail: string,
+    canonicalOutlet: string,
+    tabSessionId?: string,
+    key?: string
+  ): { code: 'EMAIL_IN_USE' | 'OUTLET_IN_USE'; message: string; holder: ServerPresenceEntry } | null => {
+    for (const entry of activePresenceUsers.values()) {
+      if (isSameTabSession(entry, tabSessionId, key)) continue;
+      const entryEmail = (entry.email || '').toLowerCase().trim();
+      if (cleanEmail && !cleanEmail.endsWith('@guest.local') && entryEmail === cleanEmail) {
+        return {
+          code: 'EMAIL_IN_USE',
+          message: `Email ${cleanEmail} sedang aktif digunakan pada sesi lain (${entry.outlet || 'Aplikasi'}). Satu email hanya boleh login 1x secara bersamaan.`,
+          holder: entry
+        };
+      }
+      if (!isPublicOrNonOutlet(canonicalOutlet)) {
+        const entryOutlet = normalizeServerOutletId(entry.outlet);
+        if (entryOutlet && entryOutlet === canonicalOutlet) {
+          return {
+            code: 'OUTLET_IN_USE',
+            message: `Outlet ${canonicalOutlet} sedang dibuka oleh user lain (${entry.displayName || entry.email}). Satu outlet hanya dapat diakses 1 user dalam satu waktu.`,
+            holder: entry
+          };
+        }
+      }
+    }
+    return null;
+  };
 
   // Load previously known users (mark all as OFFLINE on server boot until heartbeat arrives)
   try {
@@ -416,7 +462,7 @@ async function startServer() {
   };
 
   const pruneExpiredPresence = (now: number) => {
-    const cutoff = now - 20 * 1000;
+    const cutoff = now - 25 * 1000;
     const expiredByEmail = new Map<string, ServerPresenceEntry>();
 
     activePresenceUsers.forEach((user, key) => {
@@ -437,6 +483,68 @@ async function startServer() {
     });
   };
 
+  app.post("/api/presence/claim", (req, res) => {
+    try {
+      let body = req.body || {};
+      if (typeof body === 'string') {
+        try { body = JSON.parse(body); } catch {}
+      }
+      const now = Date.now();
+      pruneExpiredPresence(now);
+
+      const { uid, email, outlet, tabSessionId, photoURL, displayName } = body;
+      const cleanEmail = (email || '').toLowerCase().trim();
+      const canonicalOutlet = isPublicOrNonOutlet(outlet) ? (outlet || 'REGIONAL VIEW') : normalizeServerOutletId(outlet);
+      const cleanTabId = (tabSessionId || '').trim();
+      const key = cleanTabId || uid || cleanEmail || 'anonymous';
+
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return res.status(400).json({ success: false, code: 'INVALID_EMAIL', message: 'Email tidak valid.' });
+      }
+      if (!canonicalOutlet || canonicalOutlet === 'HALAMAN LOGIN') {
+        return res.status(400).json({ success: false, code: 'INVALID_OUTLET', message: 'Outlet harus dipilih.' });
+      }
+
+      const conflict = findLockConflict(cleanEmail, canonicalOutlet, cleanTabId, key);
+      if (conflict) {
+        return res.status(409).json({
+          success: false,
+          code: conflict.code,
+          message: conflict.message,
+          holder: {
+            email: conflict.holder.email,
+            displayName: conflict.holder.displayName,
+            outlet: conflict.holder.outlet
+          }
+        });
+      }
+
+      const alreadyOnline = hasActiveEmailSession(cleanEmail);
+      const existingDir = knownPresenceDirectory.get(cleanEmail);
+      const entry: ServerPresenceEntry = {
+        uid: uid || key,
+        email: cleanEmail,
+        outlet: canonicalOutlet,
+        tabSessionId: cleanTabId || key,
+        photoURL: photoURL || existingDir?.photoURL || '',
+        displayName: displayName || existingDir?.displayName || cleanEmail.split('@')[0],
+        lastSeen: new Date(now).toISOString(),
+        status: 'ONLINE',
+        timestamp: now
+      };
+      activePresenceUsers.set(key, entry);
+      knownPresenceDirectory.set(cleanEmail, entry);
+      schedulePresenceSave();
+      if (!alreadyOnline) {
+        pushPresenceEvent('LOGIN', entry, now);
+      }
+
+      res.json({ success: true, entry });
+    } catch {
+      res.status(500).json({ success: false, error: "Failed to claim presence lock" });
+    }
+  });
+
   app.post("/api/presence", (req, res) => {
     try {
       let body = req.body || {};
@@ -446,16 +554,34 @@ async function startServer() {
       const now = Date.now();
       pruneExpiredPresence(now);
 
-      const { uid, email, outlet, photoURL, displayName } = body;
+      const { uid, email, outlet, tabSessionId, photoURL, displayName } = body;
       const cleanEmail = (email || '').toLowerCase().trim();
-      const key = uid || cleanEmail || 'anonymous';
+      const canonicalOutlet = isPublicOrNonOutlet(outlet) ? (outlet || 'REGIONAL VIEW') : normalizeServerOutletId(outlet);
+      const cleanTabId = (tabSessionId || '').trim();
+      const key = cleanTabId || uid || cleanEmail || 'anonymous';
       if (key && cleanEmail) {
+        const conflict = findLockConflict(cleanEmail, canonicalOutlet, cleanTabId, key);
+        if (conflict) {
+          return res.status(409).json({
+            success: false,
+            code: 'SESSION_EVICTED',
+            conflictCode: conflict.code,
+            message: conflict.message,
+            holder: {
+              email: conflict.holder.email,
+              displayName: conflict.holder.displayName,
+              outlet: conflict.holder.outlet
+            }
+          });
+        }
+
         const alreadyOnline = hasActiveEmailSession(cleanEmail);
         const existingDir = knownPresenceDirectory.get(cleanEmail);
         const entry: ServerPresenceEntry = {
-          uid: key,
+          uid: uid || key,
           email: cleanEmail,
-          outlet: outlet || existingDir?.outlet || 'SEMUA OUTLET',
+          outlet: canonicalOutlet || existingDir?.outlet || 'SEMUA OUTLET',
+          tabSessionId: cleanTabId || key,
           photoURL: photoURL || existingDir?.photoURL || '',
           displayName: displayName || existingDir?.displayName || (cleanEmail ? cleanEmail.split('@')[0] : 'User'),
           lastSeen: new Date(now).toISOString(),
@@ -475,7 +601,7 @@ async function startServer() {
     }
   });
 
-  // Logout / Keluar: Langsung pindahkan user dari Online menjadi Offline saat itu juga
+  // Logout / Keluar: Langsung pindahkan user dari Online menjadi Offline dan lepaskan kunci outlet/email saat itu juga
   const removeUserPresence = (req: any, res: any) => {
     try {
       let body = req.body || {};
@@ -488,6 +614,7 @@ async function startServer() {
       const query = req.query || {};
       const targetEmail = (body.email || query.email || '').toLowerCase().trim();
       const targetUid = (body.uid || query.uid || '').trim();
+      const targetTabId = (body.tabSessionId || query.tabSessionId || '').trim();
       const logoutAll = body.logoutAll === true || query.logoutAll === 'true';
 
       const keysToDelete: string[] = [];
@@ -496,10 +623,12 @@ async function startServer() {
       activePresenceUsers.forEach((user, key) => {
         const uEmail = (user.email || '').toLowerCase().trim();
         const uUid = (user.uid || '').trim();
-        const matchesUid = Boolean(targetUid && (key === targetUid || uUid === targetUid || key.startsWith(targetUid)));
-        const matchesEmail = Boolean(targetEmail && (uEmail === targetEmail || key.includes(targetEmail)));
+        const uTab = (user.tabSessionId || '').trim();
+        const matchesTab = Boolean(targetTabId && (key === targetTabId || uTab === targetTabId));
+        const matchesUid = Boolean(targetUid && (key === targetUid || uUid === targetUid));
+        const matchesEmail = Boolean(targetEmail && (uEmail === targetEmail || key === targetEmail));
 
-        if ((!targetUid || logoutAll) ? (matchesUid || matchesEmail) : matchesUid) {
+        if (logoutAll ? (matchesTab || matchesUid || matchesEmail) : (matchesTab || matchesUid || (!targetTabId && !targetUid && matchesEmail))) {
           keysToDelete.push(key);
           if (uEmail) {
             removedByEmail.set(uEmail, user);
@@ -566,8 +695,46 @@ async function startServer() {
     }
   });
 
+  // --- Server-Sent Events (SSE) for Instant Regional Updates After Submit ---
+  const syncSseClients = new Set<express.Response>();
+  const broadcastSyncEvent = (eventName: string, payload: Record<string, any>) => {
+    const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    syncSseClients.forEach((clientRes) => {
+      try {
+        clientRes.write(serialized);
+      } catch {
+        syncSseClients.delete(clientRes);
+      }
+    });
+  };
+
+  app.get("/api/sync/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, version: outletsVersion })}\n\n`);
+    syncSseClients.add(res);
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(`: keep-alive\n\n`);
+      } catch {
+        clearInterval(keepAlive);
+        syncSseClients.delete(res);
+      }
+    }, 25000);
+
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      syncSseClients.delete(res);
+    });
+  });
+
   // --- Real-time High-Availability Cross-Device Sync API ---
-  // Guarantees all devices (PC, mobile, tablet, Firefox, Chrome) and Regional Page stay in sync with zero latency
+  // Guarantees all devices (PC, mobile, tablet, Firefox, Chrome) and Regional Page stay in sync right after Submit
   app.get("/api/sync/all-outlets", (req, res) => {
     try {
       const clientETag = req.headers['if-none-match'];
@@ -737,6 +904,11 @@ async function startServer() {
       outlets[canonicalId] = existing;
 
       writeOutletsData(outlets);
+      broadcastSyncEvent('outlet_submitted', {
+        outletId: canonicalId,
+        updatedAt: existing.updatedAt,
+        version: outletsVersion
+      });
 
       res.json({ 
         success: true, 

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { AppState, LedgerItem, Outlet } from '../types';
-import { OUTLETS } from '../constants';
+import { OUTLETS, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import BelanjaFullTanggalRecapTable, { RecapColumnDef, DayDetailItem } from './BelanjaFullTanggalRecapTable';
 import FeatureSubmitSyncButton from './FeatureSubmitSyncButton';
 
@@ -46,27 +46,36 @@ export const ThirdPartyGasModule: React.FC<Props> = ({
 
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
+  const effectiveLockedOutlet = resolveLockedOutlet(allMonthlyData, selectedOutlet);
+
   // Outlet handling: In outlet dashboard, STRICTLY lock to this outlet
-  const defaultOutlet = isRegionalView 
-    ? (selectedOutlet || 'ALL')
-    : (selectedOutlet || filters?.outlet || data?.outlet || 'SH THE BARN');
+  const defaultOutlet = effectiveLockedOutlet
+    ? effectiveLockedOutlet
+    : isRegionalView
+      ? (selectedOutlet || 'ALL')
+      : (selectedOutlet || filters?.outlet || data?.outlet || 'SH THE BARN');
 
   const [activeOutlet, setActiveOutlet] = useState<string>(defaultOutlet);
 
   useEffect(() => {
-    if (selectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setActiveOutlet(effectiveLockedOutlet);
+    } else if (selectedOutlet) {
       setActiveOutlet(selectedOutlet);
     }
-  }, [selectedOutlet]);
+  }, [selectedOutlet, effectiveLockedOutlet]);
 
   // Target outlets list:
   // IF NOT regional view (i.e. every outlet dashboard), targetOutlets MUST STRICTLY contain ONLY this outlet!
   const targetOutlets = useMemo(() => {
+    if (effectiveLockedOutlet) {
+      return [effectiveLockedOutlet as Outlet];
+    }
     if (!isRegionalView) {
       return [activeOutlet as Outlet];
     }
-    return (activeOutlet === 'ALL' || !activeOutlet) ? OUTLETS : [activeOutlet as Outlet];
-  }, [isRegionalView, activeOutlet]);
+    return (activeOutlet === 'ALL' || !activeOutlet) ? (getScopedRegionalOutletNames(allMonthlyData, undefined, selectedOutlet) as Outlet[]) : [activeOutlet as Outlet];
+  }, [isRegionalView, activeOutlet, effectiveLockedOutlet, allMonthlyData, selectedOutlet]);
 
   // State resolver for each outlet and month
   const getOutletMonthState = (outletName: string, mIdx = selectedMonth, yNum = selectedYear): AppState => {
@@ -451,7 +460,7 @@ export const ThirdPartyGasModule: React.FC<Props> = ({
 
         {/* Month, Year & Outlet pickers */}
         <div className="flex flex-wrap items-center gap-3">
-          {isRegionalView && (
+          {isRegionalView && !effectiveLockedOutlet && (
             <select
               value={activeOutlet}
               onChange={(e) => setActiveOutlet(e.target.value)}

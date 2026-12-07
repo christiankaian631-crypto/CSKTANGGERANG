@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Spk3Category, Spk3Record } from '../types';
-import { getActiveOutletNames, getAreaForOutlet, findOutletData, normalizeOutletKey } from '../constants';
+import { getActiveOutletNames, getAreaForOutlet, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 
@@ -43,10 +43,12 @@ export const RegionalSpk3RecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
-  const [filterOutlet, setFilterOutlet] = useState<string>(selectedOutlet || 'ALL');
+  const [updateVersion, setUpdateVersion] = useState(0);
+  const sourceData = useMemo(() => allOutletsData || data || {}, [allOutletsData, data, updateVersion]);
+  const effectiveLockedOutlet = resolveLockedOutlet(sourceData, selectedOutlet);
+  const [filterOutlet, setFilterOutlet] = useState<string>(effectiveLockedOutlet || selectedOutlet || 'ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'OUTLET_SUMMARY' | 'RANKING_PELAKU' | 'MATRIKS_HARIAN'>('OUTLET_SUMMARY');
-  const [updateVersion, setUpdateVersion] = useState(0);
 
   useEffect(() => {
     const handleUpdate = () => setUpdateVersion(v => v + 1);
@@ -55,8 +57,8 @@ export const RegionalSpk3RecapTable: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    setFilterOutlet(selectedOutlet || 'ALL');
-  }, [selectedOutlet]);
+    setFilterOutlet(effectiveLockedOutlet || selectedOutlet || 'ALL');
+  }, [selectedOutlet, effectiveLockedOutlet]);
 
   const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth] || 'Bulan';
@@ -70,14 +72,12 @@ export const RegionalSpk3RecapTable: React.FC<Props> = ({
   const effectiveMaxDay = isCurrentMonth ? Math.min(daysInMonth, new Date().getDate()) : daysInMonth;
 
   const activeOutletList = useMemo(() => {
-    const base = getActiveOutletNames();
-    if (selectedArea && selectedArea !== 'ALL') {
+    const base = getScopedRegionalOutletNames(sourceData, effectiveLockedOutlet, selectedOutlet);
+    if (!effectiveLockedOutlet && selectedArea && selectedArea !== 'ALL') {
       return base.filter(o => getAreaForOutlet(o).toUpperCase() === selectedArea.toUpperCase());
     }
     return base;
-  }, [selectedArea]);
-
-  const sourceData = useMemo(() => allOutletsData || data || {}, [allOutletsData, data, updateVersion]);
+  }, [sourceData, effectiveLockedOutlet, selectedOutlet, selectedArea]);
 
   const allPeriodRecords = useMemo(() => {
     const records: Spk3Record[] = [];
@@ -423,17 +423,19 @@ export const RegionalSpk3RecapTable: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={filterOutlet}
-            onChange={(e) => {
-              setFilterOutlet(e.target.value);
-              onSelectOutlet?.(e.target.value === 'ALL' ? '' : e.target.value);
-            }}
-            className="bg-slate-950 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
-          >
-            <option value="ALL">Semua Outlet ({activeOutletList.length})</option>
-            {activeOutletList.map(o => <option key={o} value={o}>{o}</option>)}
-          </select>
+          {!effectiveLockedOutlet && (
+            <select
+              value={filterOutlet}
+              onChange={(e) => {
+                setFilterOutlet(e.target.value);
+                onSelectOutlet?.(e.target.value === 'ALL' ? '' : e.target.value);
+              }}
+              className="bg-slate-950 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
+            >
+              <option value="ALL">Semua Outlet ({activeOutletList.length})</option>
+              {activeOutletList.map(o => <option key={o} value={o}>{o}</option>)}
+            </select>
+          )}
           <input
             type="text"
             value={searchQuery}

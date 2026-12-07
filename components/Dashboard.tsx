@@ -29,6 +29,7 @@ const Dashboard: React.FC<Props> = ({ onSelect, isAdmin, onToggleFS, onOpenLogis
     { type: ModuleType.VOID_BILL, label: 'Void Bill Monitoring', icon: 'fa-ban', color: 'from-rose-600 to-red-800', desc: 'Pencatatan Kesalahan Void Staff & Otorisasi PIC' },
     { type: ModuleType.OPERATIONAL_ISSUE, label: 'Operational Issue', icon: 'fa-clipboard-list', color: 'from-orange-500 to-rose-700', desc: 'Mistery Guest, Guest Comment, Google Review & PIC' },
     { type: ModuleType.SPK3, label: 'SPK3 Monitoring', icon: 'fa-shield-alt', color: 'from-amber-500 to-orange-700', desc: 'Inspeksi, SOS, Grooming & Point Performance' },
+    { type: ModuleType.REGIONAL_REPORT, label: 'Laporan Regional Outlet', icon: 'fa-chart-line', color: 'from-indigo-600 to-violet-800', desc: 'Laporan Regional Khusus Outlet Ini' },
     { type: ModuleType.TUTORIAL, label: 'Tutorial & SOP', icon: 'fa-graduation-cap', color: 'from-blue-600 to-indigo-800', desc: 'Panduan Operasional Leader, Cashier & Store Keeper' },
   ];
 

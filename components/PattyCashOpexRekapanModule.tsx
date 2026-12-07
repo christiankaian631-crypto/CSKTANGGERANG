@@ -9,7 +9,7 @@ interface Props {
   allMonthlyData?: Record<string, any>;
   filters: { startDate: string; month: number; year: number; outlet: string };
   selectedOutlet: string;
-  onUpdate?: (field: keyof AppState, value: any) => void;
+  onUpdate?: (field: keyof AppState, value: any, priority?: boolean) => void;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -112,8 +112,8 @@ const PattyCashOpexRekapanModule: React.FC<Props> = ({ data, allMonthlyData, fil
         ...(currentMonthState.monthlyExpenseCategoryBudgets || {}),
         [currentMonthPrefix]: updated,
       };
-      onUpdate('monthlyExpenseCategoryBudgets', newMonthlyMap);
-      onUpdate('expenseCategoryBudgets', updated);
+      onUpdate('monthlyExpenseCategoryBudgets', newMonthlyMap, false);
+      onUpdate('expenseCategoryBudgets', updated, true);
     }
 
     setScopedStorageItem(`EXPENSE_CATEGORY_BUDGETS_${currentMonthPrefix}`, JSON.stringify(updated), outletScope);

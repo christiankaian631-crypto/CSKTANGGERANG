@@ -37,7 +37,7 @@ import RegionalOperationalIssueRecapTable from './RegionalOperationalIssueRecapT
 import RegionalSpk3RecapTable from './RegionalSpk3RecapTable';
 import RegionalOutletReviewTable from './RegionalOutletReviewTable';
 import { buildAggregatedGlobalData } from '../lib/aggregators';
-import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, QA_PASSING_SCORES, OT_RATE, INITIAL_STATE, ORDER_SCHEDULES_BY_AREA, getOrderScheduleForOutlet, getStoredOtBudgetSettings, getActiveOutletNames, getActiveRegionalAreas, getActiveOutletConfigs, findOutletData, normalizeOutletKey } from '../constants';
+import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, QA_PASSING_SCORES, OT_RATE, INITIAL_STATE, ORDER_SCHEDULES_BY_AREA, getOrderScheduleForOutlet, getStoredOtBudgetSettings, getActiveOutletNames, getActiveRegionalAreas, getActiveOutletConfigs, findOutletData, normalizeOutletKey, getScopedRegionalOutletNames } from '../constants';
 import RegionalWaReportModal from './RegionalWaReportModal';
 import { WaReportScope, WaReportPeriod, generateRegionalWaReport } from '../lib/regionalWaReport';
 import { motion, AnimatePresence } from 'motion/react';
@@ -59,11 +59,12 @@ interface TabProps {
   globalData: AppState;
   isPreviewMode?: boolean;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
-  onUpdate?: (key: keyof AppState, value: any) => void;
+  onUpdate?: (key: keyof AppState, value: any, priority?: boolean) => void;
   selectedOutlet?: string;
   onSelectOutlet?: (outlet: string) => void;
   selectedArea?: string;
   onSelectArea?: (area: string) => void;
+  lockedOutlet?: string;
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -94,29 +95,32 @@ const ConsolidatedOverviewTab: React.FC<TabProps> = (props) => {
   return <RegionalSummaryDashboard {...props} />;
 };
 
-const RevenueTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear, isPreviewMode, showToast, selectedOutlet, selectedArea }) => {
+const RevenueTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear, isPreviewMode, showToast, selectedOutlet, selectedArea, lockedOutlet }) => {
   const [revenueSubTab, setRevenueSubTab] = useState<'MATRIX' | 'SUMMARY' | 'ALL'>('MATRIX');
+  const effectiveSelectedOutlet = lockedOutlet || selectedOutlet;
 
   const displayedOutlets = useMemo(() => {
     const activeNames = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(data || {})])).filter(o => !findOutletData(data, o)?.isDeleted);
     const activeAreas = getActiveRegionalAreas(activeNames);
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      const canonSelected = normalizeOutletKey(selectedOutlet);
-      return activeNames.filter(o => normalizeOutletKey(o) === canonSelected);
+    if (effectiveSelectedOutlet && effectiveSelectedOutlet !== 'ALL') {
+      const canonSelected = normalizeOutletKey(effectiveSelectedOutlet);
+      const matched = activeNames.filter(o => normalizeOutletKey(o) === canonSelected);
+      return matched.length > 0 ? matched : [canonSelected];
     }
     if (selectedArea && selectedArea !== 'ALL' && activeAreas[selectedArea]) {
       return activeAreas[selectedArea];
     }
     return activeNames;
-  }, [selectedOutlet, selectedArea, data]);
+  }, [effectiveSelectedOutlet, selectedArea, data]);
 
   const areaGroups = useMemo(() => {
     const activeNames = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(data || {})])).filter(o => !findOutletData(data, o)?.isDeleted);
     const activeAreas = getActiveRegionalAreas(activeNames);
     const areas = ['JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'];
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      const area = getAreaForOutlet(selectedOutlet);
-      return [{ areaName: area, outlets: [selectedOutlet] }];
+    if (effectiveSelectedOutlet && effectiveSelectedOutlet !== 'ALL') {
+      const canon = normalizeOutletKey(effectiveSelectedOutlet);
+      const area = getAreaForOutlet(canon);
+      return [{ areaName: area, outlets: [canon] }];
     }
     if (selectedArea && selectedArea !== 'ALL') {
       const list = activeAreas[selectedArea] || [];
@@ -126,7 +130,7 @@ const RevenueTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear, isP
       areaName: a,
       outlets: activeAreas[a] || []
     })).filter(g => g.outlets.length > 0);
-  }, [selectedOutlet, selectedArea, data]);
+  }, [effectiveSelectedOutlet, selectedArea, data]);
 
   const revenueAggregation = useMemo(() => {
     const stats: Record<string, any> = {};
@@ -732,17 +736,14 @@ const RevenueTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear, isP
   );
 };
 
-const YTDReportTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, showToast, selectedOutlet }) => {
+const YTDReportTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, showToast, selectedOutlet, lockedOutlet }) => {
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
-    }
-    return OUTLETS;
-  }, [selectedOutlet]);
+    return getScopedRegionalOutletNames(data, lockedOutlet, selectedOutlet);
+  }, [data, lockedOutlet, selectedOutlet]);
 
   const ytdData = useMemo(() => {
     return displayedOutlets.map(outlet => {
-      const outletMonths = data[outlet] || {};
+      const outletMonths = findOutletData(data, outlet) || {};
       const monthlyStats = MONTHS.map((_, i) => {
         const monthData = outletMonths[String(i)] || {};
         const sales = monthData.sales || { dailyRecording: {} };
@@ -820,17 +821,14 @@ const YTDReportTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, s
   );
 };
 
-const QAAuditTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, showToast, selectedOutlet }) => {
+const QAAuditTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, showToast, selectedOutlet, lockedOutlet }) => {
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
-    }
-    return OUTLETS;
-  }, [selectedOutlet]);
+    return getScopedRegionalOutletNames(data, lockedOutlet, selectedOutlet);
+  }, [data, lockedOutlet, selectedOutlet]);
 
   const qaStatsTrend = useMemo(() => {
     return displayedOutlets.map(outlet => {
-      const outletMonths = data[outlet] || {};
+      const outletMonths = findOutletData(data, outlet) || {};
       const monthlyScores = MONTHS.map((_, mIdx) => {
         const mData = outletMonths[String(mIdx)] || {};
         const dailyQA: Record<string, any> = mData.dailyQA || {};
@@ -985,29 +983,30 @@ const QAAuditTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, sho
   );
 };
 
-const AuditServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selectedYear, selectedOutlet }) => {
+const AuditServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selectedYear, selectedOutlet, lockedOutlet }) => {
   const monthStr = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
-  
+  const effectiveOutlet = lockedOutlet || selectedOutlet;
+
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
+    if (effectiveOutlet && effectiveOutlet !== 'ALL') {
+      return OUTLETS.filter(o => normalizeOutletKey(o) === normalizeOutletKey(effectiveOutlet));
     }
     return OUTLETS;
-  }, [selectedOutlet]);
+  }, [effectiveOutlet]);
 
   const auditData = useMemo(() => {
     const allAudits: any[] = [];
     Object.values(globalData.dailyExternalAudit || {}).forEach((list: any) => {
       list.forEach((item: any) => {
         if (item.department === 'SERVICE' && item.date.startsWith(monthStr)) {
-          if (!selectedOutlet || selectedOutlet === 'ALL' || item.outlet === selectedOutlet) {
+          if (!effectiveOutlet || effectiveOutlet === 'ALL' || normalizeOutletKey(item.outlet) === normalizeOutletKey(effectiveOutlet)) {
             allAudits.push(item);
           }
         }
       });
     });
     return allAudits.sort((a, b) => b.date.localeCompare(a.date));
-  }, [globalData.dailyExternalAudit, monthStr, selectedOutlet]);
+  }, [globalData.dailyExternalAudit, monthStr, effectiveOutlet]);
 
   const handleExportExcel = async () => {
     const columns = [
@@ -1129,29 +1128,30 @@ const AuditServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, select
   );
 };
 
-const CpaServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selectedYear, showToast, selectedOutlet }) => {
+const CpaServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selectedYear, showToast, selectedOutlet, lockedOutlet }) => {
   const monthStr = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
-  
+  const effectiveOutlet = lockedOutlet || selectedOutlet;
+
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
+    if (effectiveOutlet && effectiveOutlet !== 'ALL') {
+      return OUTLETS.filter(o => normalizeOutletKey(o) === normalizeOutletKey(effectiveOutlet));
     }
     return OUTLETS;
-  }, [selectedOutlet]);
+  }, [effectiveOutlet]);
 
   const cpaData = useMemo(() => {
     const allCpas: any[] = [];
     Object.values(globalData.dailyCPA || {}).forEach((list: any) => {
       list.forEach((item: any) => {
         if (item.division === 'SERVICE' && item.date.startsWith(monthStr)) {
-          if (!selectedOutlet || selectedOutlet === 'ALL' || item.outlet === selectedOutlet) {
+          if (!effectiveOutlet || effectiveOutlet === 'ALL' || normalizeOutletKey(item.outlet) === normalizeOutletKey(effectiveOutlet)) {
             allCpas.push(item);
           }
         }
       });
     });
     return allCpas.sort((a, b) => b.date.localeCompare(a.date));
-  }, [globalData.dailyCPA, monthStr, selectedOutlet]);
+  }, [globalData.dailyCPA, monthStr, effectiveOutlet]);
 
   const handleExportExcel = async () => {
     const columns = [
@@ -1298,24 +1298,25 @@ const CpaServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selected
   );
 };
 
-const ComplaintServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selectedYear, onUpdate, showToast, selectedOutlet }) => {
+const ComplaintServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, selectedYear, onUpdate, showToast, selectedOutlet, lockedOutlet }) => {
   const [selectedWeek, setSelectedWeek] = useState<number | null>(null);
   const managerName = "REGIONAL SERVICE";
   const monthStr = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
+  const effectiveOutlet = lockedOutlet || selectedOutlet;
 
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
+    if (effectiveOutlet && effectiveOutlet !== 'ALL') {
+      return OUTLETS.filter(o => normalizeOutletKey(o) === normalizeOutletKey(effectiveOutlet));
     }
     return OUTLETS;
-  }, [selectedOutlet]);
+  }, [effectiveOutlet]);
 
   const filteredComplaints = useMemo(() => {
     let comps = (globalData.guestComplaints || []).filter(c => 
       c.complaintType === 'SERVICE QUALITY' && c.date.startsWith(monthStr)
     );
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      comps = comps.filter(c => c.outlet === selectedOutlet);
+    if (effectiveOutlet && effectiveOutlet !== 'ALL') {
+      comps = comps.filter(c => normalizeOutletKey(c.outlet) === normalizeOutletKey(effectiveOutlet));
     }
     if (selectedWeek !== null) {
       comps = comps.filter(c => {
@@ -1328,7 +1329,7 @@ const ComplaintServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, se
       });
     }
     return comps;
-  }, [globalData.guestComplaints, monthStr, selectedWeek, selectedOutlet]);
+  }, [globalData.guestComplaints, monthStr, selectedWeek, effectiveOutlet]);
 
   const updateComplaintStatus = (compId: string) => {
     if (!onUpdate) return;
@@ -1549,13 +1550,10 @@ const ComplaintServiceTab: React.FC<TabProps> = ({ globalData, selectedMonth, se
   );
 };
 
-const GoogleReviewTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear, isPreviewMode, showToast, selectedOutlet }) => {
+const GoogleReviewTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear, isPreviewMode, showToast, selectedOutlet, lockedOutlet }) => {
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
-    }
-    return OUTLETS;
-  }, [selectedOutlet]);
+    return getScopedRegionalOutletNames(data, lockedOutlet, selectedOutlet);
+  }, [data, lockedOutlet, selectedOutlet]);
 
   const tableData = useMemo(() => {
     return displayedOutlets.map((outlet, idx) => {
@@ -1708,17 +1706,14 @@ const GoogleReviewTab: React.FC<TabProps> = ({ data, selectedMonth, selectedYear
   );
 };
 
-const GSIIndexTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, showToast, selectedOutlet }) => {
+const GSIIndexTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, showToast, selectedOutlet, lockedOutlet }) => {
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
-    }
-    return OUTLETS;
-  }, [selectedOutlet]);
+    return getScopedRegionalOutletNames(data, lockedOutlet, selectedOutlet);
+  }, [data, lockedOutlet, selectedOutlet]);
 
   const gsiData = useMemo(() => {
     const stats = displayedOutlets.map((outlet, idx) => {
-      const outletMonths = data[outlet] || {};
+      const outletMonths = findOutletData(data, outlet) || {};
       const monthlyStats = MONTHS.map((_, i) => {
         const mData = outletMonths[String(i)] || {};
         const dailyGSI: Record<string, GSIRow[]> = mData.dailyGSI || {};
@@ -1890,17 +1885,14 @@ const GSIIndexTab: React.FC<TabProps> = ({ data, selectedYear, isPreviewMode, sh
   );
 };
 
-const LedgerAuditTab: React.FC<TabProps & { type: 'SATISFACTION' | 'COMPLIMENTARY' | 'CITY_LEDGER' }> = ({ data, selectedMonth, selectedYear, type, isPreviewMode, showToast, selectedOutlet }) => {
+const LedgerAuditTab: React.FC<TabProps & { type: 'SATISFACTION' | 'COMPLIMENTARY' | 'CITY_LEDGER' }> = ({ data, selectedMonth, selectedYear, type, isPreviewMode, showToast, selectedOutlet, lockedOutlet }) => {
   const displayedOutlets = useMemo(() => {
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      return OUTLETS.filter(o => o === selectedOutlet);
-    }
-    return OUTLETS;
-  }, [selectedOutlet]);
+    return getScopedRegionalOutletNames(data, lockedOutlet, selectedOutlet);
+  }, [data, lockedOutlet, selectedOutlet]);
 
   const ledgerAggregation = useMemo(() => {
     return displayedOutlets.map(outlet => {
-      const currentMonth = (data[outlet] || {})[String(selectedMonth)] || {};
+      const currentMonth = (findOutletData(data, outlet) || {})[String(selectedMonth)] || {};
       let items: any[] = [];
       
       const ledgerKey = type === 'SATISFACTION' ? 'dailyCustomerSat' : 
@@ -2088,23 +2080,26 @@ const colorMap: Record<string, { text: string; bg: string; border: string; bgMut
   }
 };
 
-const ConsolidatedLedgerTab: React.FC<TabProps & { type: 'SATISFACTION' | 'CITY_LEDGER' | 'COMPLIMENTARY' }> = ({ data, selectedMonth, selectedYear, isPreviewMode, showToast, type, selectedOutlet: propSelectedOutlet }) => {
-  const [selectedOutlet, setSelectedOutlet] = useState<string>(propSelectedOutlet || 'ALL');
+const ConsolidatedLedgerTab: React.FC<TabProps & { type: 'SATISFACTION' | 'CITY_LEDGER' | 'COMPLIMENTARY' }> = ({ data, selectedMonth, selectedYear, isPreviewMode, showToast, type, selectedOutlet: propSelectedOutlet, lockedOutlet }) => {
+  const [selectedOutlet, setSelectedOutlet] = useState<string>(lockedOutlet || propSelectedOutlet || 'ALL');
 
   useEffect(() => {
-    if (propSelectedOutlet) {
+    if (lockedOutlet) {
+      setSelectedOutlet(lockedOutlet);
+    } else if (propSelectedOutlet) {
       setSelectedOutlet(propSelectedOutlet);
     }
-  }, [propSelectedOutlet]);
+  }, [lockedOutlet, propSelectedOutlet]);
 
   const allItems = useMemo(() => {
     let consolidated: any[] = [];
     const monthStr = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
     const ledgerKey = type === 'SATISFACTION' ? 'dailyCustomerSat' : 
                       type === 'COMPLIMENTARY' ? 'dailyComplimentary' : 'dailyCityLedger';
+    const targetPool = lockedOutlet ? [lockedOutlet] : OUTLETS;
 
-    OUTLETS.forEach(outlet => {
-      const monthData = (data[outlet] || {})[String(selectedMonth)] || {};
+    targetPool.forEach(outlet => {
+      const monthData = (findOutletData(data, outlet) || {})[String(selectedMonth)] || {};
       const ledgerData = monthData[ledgerKey] || {};
       
       Object.entries(ledgerData).forEach(([date, items]: [string, any]) => {
@@ -2120,7 +2115,7 @@ const ConsolidatedLedgerTab: React.FC<TabProps & { type: 'SATISFACTION' | 'CITY_
     });
 
     return consolidated.sort((a, b) => b.date.localeCompare(a.date));
-  }, [data, selectedMonth, selectedYear, type]);
+  }, [data, selectedMonth, selectedYear, type, lockedOutlet]);
 
   const totalRegional = allItems.reduce((acc, curr) => acc + (Number(curr.price) * Number(curr.qty) || 0), 0);
 
@@ -2147,11 +2142,12 @@ const ConsolidatedLedgerTab: React.FC<TabProps & { type: 'SATISFACTION' | 'CITY_
   const reportId = `${type.toLowerCase()}-ledger-${selectedMonth}-${selectedYear}`;
 
   const outletsToRender = useMemo(() => {
+    if (lockedOutlet) return [lockedOutlet];
     if (selectedOutlet === 'ALL' || !selectedOutlet) {
       return OUTLETS;
     }
     return [selectedOutlet];
-  }, [selectedOutlet]);
+  }, [selectedOutlet, lockedOutlet]);
 
   return (
     <section className="space-y-6">
@@ -2180,37 +2176,39 @@ const ConsolidatedLedgerTab: React.FC<TabProps & { type: 'SATISFACTION' | 'CITY_
       </div>
 
       {/* OUTLET SELECTOR PILLS */}
-      <div className="flex flex-wrap gap-2 bg-slate-900/40 p-2.5 rounded-2xl border border-white/5 no-print">
-        <button
-          onClick={() => setSelectedOutlet('ALL')}
-          className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
-            selectedOutlet === 'ALL' || !selectedOutlet
-              ? `${scheme.bg} text-white shadow-lg shadow-indigo-500/10`
-              : 'hover:bg-white/5 text-slate-400 hover:text-white'
-          }`}
-        >
-          Semua Outlet
-        </button>
-        {OUTLETS.map(outlet => {
-          const hasData = allItems.some(item => item.outlet === outlet);
-          return (
-            <button
-              key={outlet}
-              onClick={() => setSelectedOutlet(outlet)}
-              className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all relative ${
-                selectedOutlet === outlet
-                  ? `${scheme.bg} text-white shadow-lg shadow-indigo-500/10`
-                  : 'hover:bg-white/5 text-slate-400 hover:text-white'
-              }`}
-            >
-              {outlet}
-              {hasData && (
-                <span className={`absolute -top-1 -right-1 w-2.25 h-2.25 rounded-full ${scheme.bg} ring-2 ring-slate-950`} />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {!lockedOutlet && (
+        <div className="flex flex-wrap gap-2 bg-slate-900/40 p-2.5 rounded-2xl border border-white/5 no-print">
+          <button
+            onClick={() => setSelectedOutlet('ALL')}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+              selectedOutlet === 'ALL' || !selectedOutlet
+                ? `${scheme.bg} text-white shadow-lg shadow-indigo-500/10`
+                : 'hover:bg-white/5 text-slate-400 hover:text-white'
+            }`}
+          >
+            Semua Outlet
+          </button>
+          {OUTLETS.map(outlet => {
+            const hasData = allItems.some(item => item.outlet === outlet);
+            return (
+              <button
+                key={outlet}
+                onClick={() => setSelectedOutlet(outlet)}
+                className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all relative ${
+                  selectedOutlet === outlet
+                    ? `${scheme.bg} text-white shadow-lg shadow-indigo-500/10`
+                    : 'hover:bg-white/5 text-slate-400 hover:text-white'
+                }`}
+              >
+                {outlet}
+                {hasData && (
+                  <span className={`absolute -top-1 -right-1 w-2.25 h-2.25 rounded-full ${scheme.bg} ring-2 ring-slate-950`} />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div id={reportId} className="space-y-8 animate-[fadeIn_0.3s_ease-out]">
         {outletsToRender.map(outlet => {
@@ -2685,9 +2683,10 @@ interface RMProps {
   restrictTabs?: boolean;
   onRefresh?: () => void;
   showToast?: (message: string, type?: 'success' | 'error' | "info") => void;
-  onUpdate?: (key: keyof AppState, value: any) => void;
+  onUpdate?: (key: keyof AppState, value: any, priority?: boolean) => void;
   moduleType?: string;
   selectedOutlet?: string;
+  lockedOutlet?: string;
   activeUserOutlet?: string;
 }
 
@@ -2704,6 +2703,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
   showToast,
   onUpdate,
   selectedOutlet: initialSelectedOutlet,
+  lockedOutlet,
   activeUserOutlet
 }) => {
   const safeSelectedMonth = (rawSelectedMonth !== undefined && rawSelectedMonth !== null && !isNaN(Number(rawSelectedMonth))) 
@@ -2717,16 +2717,47 @@ const RegionalManagerModule: React.FC<RMProps> = ({
   const selectedMonth = safeSelectedMonth;
   const selectedYear = safeSelectedYear;
 
+  const canonLockedOutlet = useMemo(
+    () => (lockedOutlet && lockedOutlet !== 'ALL' ? normalizeOutletKey(lockedOutlet) : ''),
+    [lockedOutlet]
+  );
+  const lockedOutletArea = useMemo(
+    () => (canonLockedOutlet ? getAreaForOutlet(canonLockedOutlet) : 'ALL'),
+    [canonLockedOutlet]
+  );
+
   const [activeTab, setActiveTab] = useState(initialTab);
   const [isPreviewMode, setIsPreviewMode] = useState(false);
-  const [selectedOutlet, setSelectedOutlet] = useState<string>(initialSelectedOutlet || '');
-  const [selectedArea, setSelectedArea] = useState<string>('ALL');
+  const [selectedOutletState, setSelectedOutletState] = useState<string>(canonLockedOutlet || initialSelectedOutlet || '');
+  const [selectedAreaState, setSelectedAreaState] = useState<string>(canonLockedOutlet ? lockedOutletArea : 'ALL');
+
+  const selectedOutlet = canonLockedOutlet || selectedOutletState;
+  const selectedArea = canonLockedOutlet ? lockedOutletArea : selectedAreaState;
+
+  const handleSelectOutlet = (nextOutlet: string) => {
+    if (canonLockedOutlet) {
+      setSelectedOutletState(canonLockedOutlet);
+      return;
+    }
+    setSelectedOutletState(nextOutlet);
+  };
+
+  const handleSelectArea = (nextArea: string) => {
+    if (canonLockedOutlet) {
+      setSelectedAreaState(lockedOutletArea);
+      return;
+    }
+    setSelectedAreaState(nextArea);
+  };
 
   React.useEffect(() => {
-    if (initialSelectedOutlet) {
-      setSelectedOutlet(initialSelectedOutlet);
+    if (canonLockedOutlet) {
+      setSelectedOutletState(canonLockedOutlet);
+      setSelectedAreaState(lockedOutletArea);
+    } else if (initialSelectedOutlet) {
+      setSelectedOutletState(initialSelectedOutlet);
     }
-  }, [initialSelectedOutlet]);
+  }, [canonLockedOutlet, lockedOutletArea, initialSelectedOutlet]);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
   const [activeOutletConfigs, setActiveOutletConfigs] = useState<OutletConfig[]>(() => getActiveOutletConfigs());
@@ -2744,6 +2775,9 @@ const RegionalManagerModule: React.FC<RMProps> = ({
   }, []);
 
   const availableOutlets = useMemo(() => {
+    if (canonLockedOutlet) {
+      return [canonLockedOutlet];
+    }
     const activeNames = getActiveOutletNames(activeOutletConfigs);
     const set = new Set<string>();
     activeNames.forEach(name => {
@@ -2759,17 +2793,18 @@ const RegionalManagerModule: React.FC<RMProps> = ({
       }
     });
     return Array.from(set).filter(Boolean);
-  }, [allOutletsData, activeOutletConfigs]);
+  }, [allOutletsData, activeOutletConfigs, canonLockedOutlet]);
 
   const activeRegionalAreas = useMemo(() => {
     return getActiveRegionalAreas(availableOutlets);
   }, [availableOutlets]);
 
   useEffect(() => {
+    if (canonLockedOutlet) return;
     if (selectedOutlet && !availableOutlets.some(o => normalizeOutletKey(o) === normalizeOutletKey(selectedOutlet))) {
-      setSelectedOutlet('');
+      setSelectedOutletState('');
     }
-  }, [availableOutlets, selectedOutlet]);
+  }, [availableOutlets, selectedOutlet, canonLockedOutlet]);
 
   const aggregatedGlobalData = useMemo(() => buildAggregatedGlobalData(allOutletsData, globalData), [allOutletsData, globalData]);
 
@@ -2861,18 +2896,22 @@ const RegionalManagerModule: React.FC<RMProps> = ({
     activeUserOutlet &&
     normalizeOutletKey(selectedOutlet) === normalizeOutletKey(activeUserOutlet)
   );
-  const safeRegionalOnUpdate = canMutateSelectedOutletInRegional ? onUpdate : undefined;
+  const safeRegionalOnUpdate = canMutateSelectedOutletInRegional
+    ? ((key: keyof AppState, value: any, priority?: boolean) => onUpdate!(key, value, priority))
+    : undefined;
 
   const tabProps = { 
     data: allOutletsData, 
     selectedOutlet, 
     selectedArea,
-    onSelectArea: setSelectedArea,
+    onSelectArea: handleSelectArea,
+    onSelectOutlet: handleSelectOutlet,
     selectedMonth, 
     selectedYear, 
     globalData: activeData, 
     isPreviewMode, 
-    onUpdate: safeRegionalOnUpdate
+    onUpdate: safeRegionalOnUpdate,
+    lockedOutlet: canonLockedOutlet || undefined
   };
 
   // WhatsApp Report State & Helpers
@@ -2975,49 +3014,60 @@ const RegionalManagerModule: React.FC<RMProps> = ({
              </div>
           </div>
           <div className="flex items-center gap-3">
-             <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-xl border border-white/10">
-                <i className="fas fa-map-marker-alt text-amber-400 text-xs"></i>
-                <select
-                  value={selectedArea}
-                  onChange={(e) => {
-                    setSelectedArea(e.target.value);
-                    if (e.target.value !== 'ALL' && selectedOutlet && getAreaForOutlet(selectedOutlet) !== e.target.value) {
-                      setSelectedOutlet('');
-                    }
-                  }}
-                  className="bg-transparent text-amber-200 font-black text-xs outline-none cursor-pointer"
-                >
-                  <option value="ALL" className="bg-slate-900 text-white">Semua Area</option>
-                  <option value="JAKARTA" className="bg-slate-900 text-white">JAKARTA</option>
-                  <option value="TANGGERANG" className="bg-slate-900 text-white">TANGGERANG</option>
-                  <option value="BEKASI & CIBUBUR" className="bg-slate-900 text-white">BEKASI & CIBUBUR</option>
-                </select>
-             </div>
-             <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-xl border border-white/10">
-                <i className="fas fa-store text-indigo-400 text-xs"></i>
-                 <select
-                  value={selectedOutlet}
-                  onChange={(e) => setSelectedOutlet(e.target.value)}
-                  className="bg-transparent text-indigo-200 font-black text-xs outline-none cursor-pointer"
-                >
-                  <option value="" className="bg-slate-900 text-white">Semua Outlet (Combined)</option>
-                  {Object.entries(activeRegionalAreas).map(([areaName, oList]: [string, string[]]) => (
-                    oList.length > 0 ? (
-                      <optgroup key={areaName} label={areaName} className="bg-slate-900 text-amber-400 font-black">
-                        {oList.map(o => (
-                          <option key={o} value={o} className="bg-slate-900 text-white font-normal">{o}</option>
-                        ))}
-                      </optgroup>
-                    ) : null
-                  ))}
-                </select>
-             </div>
+             {canonLockedOutlet ? (
+               <div className="flex items-center gap-2 bg-indigo-950/60 px-3.5 py-1.5 rounded-xl border border-indigo-500/40">
+                 <i className="fas fa-lock text-indigo-400 text-xs"></i>
+                 <span className="text-xs font-black text-indigo-200 uppercase tracking-wider">{canonLockedOutlet}</span>
+               </div>
+             ) : (
+               <>
+                 <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-xl border border-white/10">
+                    <i className="fas fa-map-marker-alt text-amber-400 text-xs"></i>
+                    <select
+                      value={selectedArea}
+                      onChange={(e) => {
+                        handleSelectArea(e.target.value);
+                        if (e.target.value !== 'ALL' && selectedOutlet && getAreaForOutlet(selectedOutlet) !== e.target.value) {
+                          handleSelectOutlet('');
+                        }
+                      }}
+                      className="bg-transparent text-amber-200 font-black text-xs outline-none cursor-pointer"
+                    >
+                      <option value="ALL" className="bg-slate-900 text-white">Semua Area</option>
+                      <option value="JAKARTA" className="bg-slate-900 text-white">JAKARTA</option>
+                      <option value="TANGGERANG" className="bg-slate-900 text-white">TANGGERANG</option>
+                      <option value="BEKASI & CIBUBUR" className="bg-slate-900 text-white">BEKASI & CIBUBUR</option>
+                    </select>
+                 </div>
+                 <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-xl border border-white/10">
+                    <i className="fas fa-store text-indigo-400 text-xs"></i>
+                     <select
+                      value={selectedOutlet}
+                      onChange={(e) => handleSelectOutlet(e.target.value)}
+                      className="bg-transparent text-indigo-200 font-black text-xs outline-none cursor-pointer"
+                    >
+                      <option value="" className="bg-slate-900 text-white">Semua Outlet (Combined)</option>
+                      {Object.entries(activeRegionalAreas).map(([areaName, oList]: [string, string[]]) => (
+                        oList.length > 0 ? (
+                          <optgroup key={areaName} label={areaName} className="bg-slate-900 text-amber-400 font-black">
+                            {oList.map(o => (
+                              <option key={o} value={o} className="bg-slate-900 text-white font-normal">{o}</option>
+                            ))}
+                          </optgroup>
+                        ) : null
+                      ))}
+                    </select>
+                 </div>
+               </>
+             )}
              <div className="text-xs font-black text-white px-4 py-2 bg-slate-800 rounded-xl border border-white/5 uppercase">
                 {MONTHS[selectedMonth]} {selectedYear}
              </div>
              <button
                onClick={() => {
-                 setWaReportInitialScope(selectedOutlet ? 'SELECTED' : (selectedArea !== 'ALL' ? 'AREA' : 'ALL'));
+                 setWaReportInitialScope('SELECTED');
+                 if (canonLockedOutlet) setWaReportTargetOutlet(canonLockedOutlet);
+                 else setWaReportInitialScope(selectedOutlet ? 'SELECTED' : (selectedArea !== 'ALL' ? 'AREA' : 'ALL'));
                  setShowWaReportModal(true);
                }}
                className="p-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-xl transition-all active:scale-95 flex items-center gap-2 text-xs font-black uppercase cursor-pointer"
@@ -3052,94 +3102,119 @@ const RegionalManagerModule: React.FC<RMProps> = ({
               </div>
 
               <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <select
-                    value={selectedArea}
-                    onChange={(e) => {
-                      setSelectedArea(e.target.value);
-                      if (e.target.value !== 'ALL' && selectedOutlet && getAreaForOutlet(selectedOutlet) !== e.target.value) {
-                        setSelectedOutlet('');
-                      }
-                    }}
-                    className="bg-slate-950 border border-amber-500/40 rounded-xl px-2.5 py-2 text-amber-300 font-black text-[10px] outline-none tracking-wider uppercase focus:ring-1 focus:ring-amber-500"
-                  >
-                    <option value="ALL">🌐 SEMUA AREA</option>
-                    <option value="JAKARTA">📍 JAKARTA</option>
-                    <option value="TANGGERANG">📍 TANGGERANG</option>
-                    <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
-                  </select>
+                {canonLockedOutlet ? (
+                  <div className="p-3 rounded-2xl bg-indigo-950/60 border border-indigo-500/40 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[9px] font-black uppercase tracking-widest text-indigo-300 flex items-center gap-1.5">
+                        <i className="fas fa-lock text-indigo-400"></i> Mode Laporan Outlet
+                      </span>
+                      <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                        {lockedOutletArea}
+                      </span>
+                    </div>
+                    <div className="text-xs font-black text-white uppercase tracking-wider truncate">
+                      {canonLockedOutlet}
+                    </div>
+                    <p className="text-[9px] text-slate-400">
+                      Menampilkan laporan regional khusus untuk outlet ini secara real-time.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        value={selectedArea}
+                        onChange={(e) => {
+                          handleSelectArea(e.target.value);
+                          if (e.target.value !== 'ALL' && selectedOutlet && getAreaForOutlet(selectedOutlet) !== e.target.value) {
+                            handleSelectOutlet('');
+                          }
+                        }}
+                        className="bg-slate-950 border border-amber-500/40 rounded-xl px-2.5 py-2 text-amber-300 font-black text-[10px] outline-none tracking-wider uppercase focus:ring-1 focus:ring-amber-500"
+                      >
+                        <option value="ALL">🌐 SEMUA AREA</option>
+                        <option value="JAKARTA">📍 JAKARTA</option>
+                        <option value="TANGGERANG">📍 TANGGERANG</option>
+                        <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
+                      </select>
 
-                  <select
-                    value={selectedOutlet}
-                    onChange={(e) => setSelectedOutlet(e.target.value)}
-                    className="bg-slate-950 border border-indigo-500/30 rounded-xl px-2.5 py-2 text-white font-black text-[10px] outline-none tracking-wider uppercase focus:ring-1 focus:ring-indigo-500"
-                  >
-                    <option value="">-- ALL OUTLETS --</option>
-                    {Object.entries(activeRegionalAreas).map(([areaName, oList]: [string, string[]]) => (
-                      oList.length > 0 ? (
-                        <optgroup key={areaName} label={areaName} className="bg-slate-900 text-amber-400 font-black">
-                          {oList.map(o => (
-                            <option key={o} value={o} className="bg-slate-900 text-white font-normal">{o}</option>
-                          ))}
-                        </optgroup>
-                      ) : null
-                    ))}
-                  </select>
-                </div>
+                      <select
+                        value={selectedOutlet}
+                        onChange={(e) => handleSelectOutlet(e.target.value)}
+                        className="bg-slate-950 border border-indigo-500/30 rounded-xl px-2.5 py-2 text-white font-black text-[10px] outline-none tracking-wider uppercase focus:ring-1 focus:ring-indigo-500"
+                      >
+                        <option value="">-- ALL OUTLETS --</option>
+                        {Object.entries(activeRegionalAreas).map(([areaName, oList]: [string, string[]]) => (
+                          oList.length > 0 ? (
+                            <optgroup key={areaName} label={areaName} className="bg-slate-900 text-amber-400 font-black">
+                              {oList.map(o => (
+                                <option key={o} value={o} className="bg-slate-900 text-white font-normal">{o}</option>
+                              ))}
+                            </optgroup>
+                          ) : null
+                        ))}
+                      </select>
+                    </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setSelectedOutlet('');
-                      setSelectedArea('ALL');
-                    }}
-                    className={`w-full py-2 px-3 rounded-xl font-black text-[10px] uppercase tracking-wider transition-all flex items-center justify-center gap-2 border cursor-pointer ${
-                      !selectedOutlet && selectedArea === 'ALL'
-                        ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white border-indigo-400/40 shadow-lg shadow-indigo-950/40'
-                        : 'bg-slate-950 text-slate-400 hover:text-white border-white/10'
-                    }`}
-                  >
-                    <i className="fas fa-layer-group text-xs"></i>
-                    <span>BUTTON ALL OUTLET (REGIONAL)</span>
-                  </button>
-                </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => {
+                          handleSelectOutlet('');
+                          handleSelectArea('ALL');
+                        }}
+                        className={`w-full py-2 px-3 rounded-xl font-black text-[10px] uppercase tracking-wider transition-all flex items-center justify-center gap-2 border cursor-pointer ${
+                          !selectedOutlet && selectedArea === 'ALL'
+                            ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white border-indigo-400/40 shadow-lg shadow-indigo-950/40'
+                            : 'bg-slate-950 text-slate-400 hover:text-white border-white/10'
+                        }`}
+                      >
+                        <i className="fas fa-layer-group text-xs"></i>
+                        <span>BUTTON ALL OUTLET (REGIONAL)</span>
+                      </button>
+                    </div>
+                  </>
+                )}
 
                 {/* Quick WA Report Buttons */}
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className={`grid ${canonLockedOutlet ? 'grid-cols-1' : 'grid-cols-3'} gap-1.5`}>
                   <button
                     onClick={() => {
                       setWaReportInitialScope('SELECTED');
-                      setWaReportTargetOutlet(selectedOutlet || availableOutlets[0] || 'SH CIPETE');
+                      setWaReportTargetOutlet(canonLockedOutlet || selectedOutlet || availableOutlets[0] || 'SH CIPETE');
                       setShowWaReportModal(true);
                     }}
                     className="py-2 px-1.5 rounded-xl font-black text-[9px] uppercase tracking-wider transition-all flex items-center justify-center gap-1 border border-emerald-500/40 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50 hover:text-white shadow-md active:scale-95 cursor-pointer"
                     title={`Template WA Report ${selectedOutlet || 'Outlet Terpilih'}`}
                   >
                     <i className="fab fa-whatsapp text-emerald-400 text-xs"></i>
-                    <span className="truncate">WA OUTLET</span>
+                    <span className="truncate">{canonLockedOutlet ? `WA OUTLET (${canonLockedOutlet.replace('SH ', '')})` : 'WA OUTLET'}</span>
                   </button>
-                  <button
-                    onClick={() => {
-                      setWaReportInitialScope('AREA');
-                      setShowWaReportModal(true);
-                    }}
-                    className="py-2 px-1.5 rounded-xl font-black text-[9px] uppercase tracking-wider transition-all flex items-center justify-center gap-1 border border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50 hover:text-white shadow-md active:scale-95 cursor-pointer"
-                    title="Template WA Report Area Terpilih"
-                  >
-                    <i className="fas fa-map-marker-alt text-amber-400 text-xs"></i>
-                    <span className="truncate">WA AREA</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setWaReportInitialScope('ALL');
-                      setShowWaReportModal(true);
-                    }}
-                    className="py-2 px-1.5 rounded-xl font-black text-[9px] uppercase tracking-wider transition-all flex items-center justify-center gap-1 border border-teal-500/40 bg-gradient-to-r from-emerald-600/30 to-teal-600/30 text-teal-200 hover:from-emerald-600/50 hover:to-teal-600/50 hover:text-white shadow-md active:scale-95 cursor-pointer"
-                    title="Template WA Report Seluruh Outlet"
-                  >
-                    <i className="fab fa-whatsapp text-teal-300 text-xs"></i>
-                    <span className="truncate">WA ALL</span>
-                  </button>
+                  {!canonLockedOutlet && (
+                    <>
+                      <button
+                        onClick={() => {
+                          setWaReportInitialScope('AREA');
+                          setShowWaReportModal(true);
+                        }}
+                        className="py-2 px-1.5 rounded-xl font-black text-[9px] uppercase tracking-wider transition-all flex items-center justify-center gap-1 border border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50 hover:text-white shadow-md active:scale-95 cursor-pointer"
+                        title="Template WA Report Area Terpilih"
+                      >
+                        <i className="fas fa-map-marker-alt text-amber-400 text-xs"></i>
+                        <span className="truncate">WA AREA</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setWaReportInitialScope('ALL');
+                          setShowWaReportModal(true);
+                        }}
+                        className="py-2 px-1.5 rounded-xl font-black text-[9px] uppercase tracking-wider transition-all flex items-center justify-center gap-1 border border-teal-500/40 bg-gradient-to-r from-emerald-600/30 to-teal-600/30 text-teal-200 hover:from-emerald-600/50 hover:to-teal-600/50 hover:text-white shadow-md active:scale-95 cursor-pointer"
+                        title="Template WA Report Seluruh Outlet"
+                      >
+                        <i className="fab fa-whatsapp text-teal-300 text-xs"></i>
+                        <span className="truncate">WA ALL</span>
+                      </button>
+                    </>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                   <select 
@@ -3375,7 +3450,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3386,7 +3461,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3397,7 +3472,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3409,7 +3484,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3421,7 +3496,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3433,7 +3508,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3445,7 +3520,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3463,7 +3538,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                 <OutletPerformanceModule 
                   data={activeData} 
                   selectedOutlet={selectedOutlet}
-                  onUpdate={(k, v) => safeRegionalOnUpdate && safeRegionalOnUpdate(k, v)}
+                  onUpdate={(k, v, priority) => safeRegionalOnUpdate && safeRegionalOnUpdate(k, v, priority)}
                   filters={{ month: String(selectedMonth), year: String(selectedYear), startDate: `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-01`, endDate: `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-28` }}
                   showToast={showToast}
                 />
@@ -3535,7 +3610,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3566,7 +3641,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3577,7 +3652,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3599,7 +3674,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3610,7 +3685,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3645,7 +3720,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3656,7 +3731,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3667,7 +3742,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3678,7 +3753,7 @@ const RegionalManagerModule: React.FC<RMProps> = ({
                   selectedYear={selectedYear}
                   selectedArea={selectedArea}
                   selectedOutlet={selectedOutlet}
-                  onSelectOutlet={setSelectedOutlet}
+                  onSelectOutlet={canonLockedOutlet ? undefined : handleSelectOutlet}
                   showToast={showToast}
                 />
               )}
@@ -3695,9 +3770,10 @@ const RegionalManagerModule: React.FC<RMProps> = ({
         globalData={globalData}
         selectedMonth={selectedMonth}
         selectedYear={selectedYear}
-        initialScope={waReportInitialScope}
-        initialSelectedOutlet={selectedOutlet || waReportTargetOutlet || availableOutlets[0] || 'SH CIPETE'}
+        initialScope={canonLockedOutlet ? 'SELECTED' : waReportInitialScope}
+        initialSelectedOutlet={canonLockedOutlet || selectedOutlet || waReportTargetOutlet || availableOutlets[0] || 'SH CIPETE'}
         initialSelectedArea={selectedArea !== 'ALL' ? selectedArea : (selectedOutlet ? getAreaForOutlet(selectedOutlet) : 'JAKARTA')}
+        lockedOutlet={canonLockedOutlet || undefined}
         showToast={showToast}
       />
     </div>

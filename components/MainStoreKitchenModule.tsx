@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, LedgerItem, Outlet } from '../types';
-import { OUTLETS, INITIAL_STATE, ORDER_SCHEDULES_BY_AREA, getOrderScheduleForOutlet, isOrderDayForOutlet } from '../constants';
+import { OUTLETS, INITIAL_STATE, ORDER_SCHEDULES_BY_AREA, getOrderScheduleForOutlet, isOrderDayForOutlet, resolveLockedOutlet } from '../constants';
 import ShareActions from './ShareActions';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -90,9 +90,13 @@ export const MainStoreKitchenModule: React.FC<Props> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIdx);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
-  const defaultOutlet = isRegionalView 
-    ? (propSelectedOutlet || 'ALL')
-    : (propSelectedOutlet || 'SH THE BARN');
+  const effectiveLockedOutlet = resolveLockedOutlet(allMonthlyData, propSelectedOutlet);
+
+  const defaultOutlet = effectiveLockedOutlet
+    ? effectiveLockedOutlet
+    : isRegionalView
+      ? (propSelectedOutlet || 'ALL')
+      : (propSelectedOutlet || 'SH THE BARN');
 
   const [activeOutlet, setActiveOutlet] = useState<string>(defaultOutlet);
   const [moduleTab, setModuleTab] = useState<'INPUT' | 'REKAP_HARIAN' | 'MATRIX'>('INPUT');
@@ -119,12 +123,14 @@ export const MainStoreKitchenModule: React.FC<Props> = ({
   const [inputReason, setInputReason] = useState<string>('');
 
   React.useEffect(() => {
-    if (!isRegionalView && propSelectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setActiveOutlet(effectiveLockedOutlet);
+    } else if (!isRegionalView && propSelectedOutlet) {
       setActiveOutlet(propSelectedOutlet);
     } else if (isRegionalView) {
       setActiveOutlet(propSelectedOutlet || 'ALL');
     }
-  }, [propSelectedOutlet, isRegionalView]);
+  }, [propSelectedOutlet, isRegionalView, effectiveLockedOutlet]);
 
   const monthPrefix = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth];
@@ -1137,7 +1143,7 @@ export const MainStoreKitchenModule: React.FC<Props> = ({
       </div>
 
       {/* REGIONAL OUTLET FILTER PILLS */}
-      {isRegionalView && (
+      {isRegionalView && !effectiveLockedOutlet && (
         <div className="flex flex-wrap gap-2 bg-slate-900/40 p-2.5 rounded-2xl border border-white/5 no-print">
           <button
             onClick={() => setActiveOutlet('ALL')}

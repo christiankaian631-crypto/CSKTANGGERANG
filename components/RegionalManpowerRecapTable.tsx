@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { AppState, OutletManpowerData } from '../types';
-import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, getActiveOutletNames, getActiveRegionalAreas, findOutletData, normalizeOutletKey } from '../constants';
+import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, getActiveOutletNames, getActiveRegionalAreas, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import { createDefaultManpowerData, calculateManpowerSummary, extractOutletManpowerMap, resolveOutletManpowerData } from '../lib/manpowerUtils';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -31,30 +31,36 @@ export const RegionalManpowerRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
+  const effectiveLockedOutlet = resolveLockedOutlet(allOutletsData, selectedOutlet);
   const [activeAreaFilter, setActiveAreaFilter] = useState<string>(selectedArea || 'ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [divisionFilter, setDivisionFilter] = useState<'ALL' | 'SERVICE' | 'BAR' | 'KITCHEN'>('ALL');
   const [selectedOutletForSlotsModal, setSelectedOutletForSlotsModal] = useState<{ outlet: string; data: OutletManpowerData } | null>(null);
 
   React.useEffect(() => {
+    if (effectiveLockedOutlet) {
+      setActiveAreaFilter('ALL');
+      return;
+    }
     if (selectedArea) setActiveAreaFilter(selectedArea);
-  }, [selectedArea]);
+  }, [selectedArea, effectiveLockedOutlet]);
 
   const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth];
 
   // Target Outlets
   const targetOutlets = useMemo(() => {
-    const activeNames = getActiveOutletNames();
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
     const activeAreas = getActiveRegionalAreas(activeNames);
     let list = [...activeNames];
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      list = list.filter(o => o === selectedOutlet);
+    const target = effectiveLockedOutlet || selectedOutlet;
+    if (target && target !== 'ALL') {
+      list = list.filter(o => normalizeOutletKey(o) === normalizeOutletKey(target));
     } else if (activeAreaFilter !== 'ALL' && activeAreas[activeAreaFilter]) {
       list = activeAreas[activeAreaFilter];
     }
     return list;
-  }, [selectedOutlet, activeAreaFilter]);
+  }, [allOutletsData, effectiveLockedOutlet, selectedOutlet, activeAreaFilter]);
 
   // Aggregate Manpower Data for all outlets
   const outletManpowerList = useMemo(() => {
@@ -330,21 +336,23 @@ export const RegionalManpowerRecapTable: React.FC<Props> = ({
 
         {/* CONTROLS ROW */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-white/10">
-          <div>
-            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">
-              Filter Area:
-            </label>
-            <select
-              value={activeAreaFilter}
-              onChange={e => setActiveAreaFilter(e.target.value)}
-              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 outline-none focus:border-emerald-500"
-            >
-              <option value="ALL">🌐 SEMUA AREA</option>
-              <option value="JAKARTA">📍 JAKARTA</option>
-              <option value="TANGGERANG">📍 TANGGERANG</option>
-              <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
-            </select>
-          </div>
+          {!effectiveLockedOutlet && (
+            <div>
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">
+                Filter Area:
+              </label>
+              <select
+                value={activeAreaFilter}
+                onChange={e => setActiveAreaFilter(e.target.value)}
+                className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 outline-none focus:border-emerald-500"
+              >
+                <option value="ALL">🌐 SEMUA AREA</option>
+                <option value="JAKARTA">📍 JAKARTA</option>
+                <option value="TANGGERANG">📍 TANGGERANG</option>
+                <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">

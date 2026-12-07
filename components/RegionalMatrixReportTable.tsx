@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, MONTHS } from '../constants';
+import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, MONTHS, resolveLockedOutlet, getScopedRegionalOutletNames, findOutletData, normalizeOutletKey } from '../constants';
 import { AppState, Outlet } from '../types';
 
 export interface RegionalMatrixReportProps {
@@ -66,7 +66,12 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
     return 'HARIAN';
   };
 
-  const [activeArea, setActiveArea] = useState<string>(selectedArea);
+  const effectiveLockedOutlet = resolveLockedOutlet(allOutletsData, selectedOutlet);
+  const scopedOutlets = useMemo(
+    () => getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet),
+    [allOutletsData, effectiveLockedOutlet, selectedOutlet]
+  );
+  const [activeArea, setActiveArea] = useState<string>(effectiveLockedOutlet ? 'ALL' : selectedArea);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [viewMode, setViewMode] = useState<'HARIAN' | 'WEEKLY' | 'MONTHLY' | 'YTD' | 'COMPARE_WEEK' | 'COMPARE_MONTH'>(() => resolveViewMode(initialViewMode));
   const [selectedWeekForCompare, setSelectedWeekForCompare] = useState<number>(() => {
@@ -97,17 +102,18 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
 
   // Filtered outlets
   const filteredOutlets = useMemo(() => {
-    return OUTLETS.filter(outlet => {
+    const targetOutlet = effectiveLockedOutlet || selectedOutlet;
+    return scopedOutlets.filter(outlet => {
       const area = getAreaForOutlet(outlet);
-      if (activeArea !== 'ALL' && area !== activeArea) return false;
-      if (selectedOutlet && selectedOutlet !== 'ALL' && outlet !== selectedOutlet) return false;
+      if (!effectiveLockedOutlet && activeArea !== 'ALL' && area !== activeArea) return false;
+      if (targetOutlet && targetOutlet !== 'ALL' && normalizeOutletKey(outlet) !== normalizeOutletKey(targetOutlet)) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         return outlet.toLowerCase().includes(q) || area.toLowerCase().includes(q);
       }
       return true;
     });
-  }, [activeArea, selectedOutlet, searchTerm]);
+  }, [scopedOutlets, activeArea, selectedOutlet, effectiveLockedOutlet, searchTerm]);
 
   // Daily Matrix Calculation for the entire month
   // outlet -> day (1..daysInMonth) -> value
@@ -115,8 +121,8 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
     const matrix: Record<string, Record<number, number>> = {};
     const txMatrix: Record<string, Record<number, number>> = {};
 
-    OUTLETS.forEach(outlet => {
-      const outletMonths = allOutletsData?.[outlet] || {};
+    scopedOutlets.forEach(outlet => {
+      const outletMonths = findOutletData(allOutletsData, outlet) || {};
       matrix[outlet] = {};
       txMatrix[outlet] = {};
 
@@ -130,13 +136,13 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
     });
 
     return { matrix, txMatrix };
-  }, [allOutletsData, selectedMonth, selectedYear, monthKey, daysInMonth, extractDailyValue, extractDailyTxCount]);
+  }, [scopedOutlets, allOutletsData, selectedMonth, selectedYear, monthKey, daysInMonth, extractDailyValue, extractDailyTxCount]);
 
   // Weekly Matrix: outlet -> weekNum -> value
   const weeklyMatrix = useMemo(() => {
     const res: Record<string, Record<number, number>> = {};
 
-    OUTLETS.forEach(outlet => {
+    scopedOutlets.forEach(outlet => {
       res[outlet] = {};
       weeks.forEach(w => {
         let sum = 0;
@@ -148,16 +154,16 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
     });
 
     return res;
-  }, [dailyMatrix, weeks, daysInMonth]);
+  }, [scopedOutlets, dailyMatrix, weeks, daysInMonth]);
 
   // Monthly Matrix for all 12 months of the year
   // outlet -> monthIndex (0..11) -> value
   const monthlyMatrix = useMemo(() => {
     const res: Record<string, Record<number, number>> = {};
 
-    OUTLETS.forEach(outlet => {
+    scopedOutlets.forEach(outlet => {
       res[outlet] = {};
-      const outletMonths = allOutletsData?.[outlet] || {};
+      const outletMonths = findOutletData(allOutletsData, outlet) || {};
 
       for (let m = 0; m < 12; m++) {
         let mSum = 0;
@@ -173,14 +179,14 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
     });
 
     return res;
-  }, [allOutletsData, selectedYear, extractDailyValue]);
+  }, [scopedOutlets, allOutletsData, selectedYear, extractDailyValue]);
 
   // YTD Calculation: sum of months 0..selectedMonth
   const ytdMatrix = useMemo(() => {
     const res: Record<string, { totalYtd: number; avgMonthly: number; mtdShare: number }> = {};
     let grandYtd = 0;
 
-    OUTLETS.forEach(outlet => {
+    scopedOutlets.forEach(outlet => {
       let sum = 0;
       for (let m = 0; m <= selectedMonth; m++) {
         sum += monthlyMatrix[outlet]?.[m] || 0;
@@ -192,14 +198,14 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
     });
 
     // Compute share
-    OUTLETS.forEach(outlet => {
+    scopedOutlets.forEach(outlet => {
       if (grandYtd > 0) {
         res[outlet].mtdShare = (res[outlet].totalYtd / grandYtd) * 100;
       }
     });
 
     return { outletYtd: res, grandYtd };
-  }, [monthlyMatrix, selectedMonth]);
+  }, [scopedOutlets, monthlyMatrix, selectedMonth]);
 
   // Compare Last Week Data
   // Compare week W vs week W-1
@@ -245,7 +251,7 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
   // MTD Summary per outlet
   const mtdPerOutlet = useMemo(() => {
     const res: Record<string, number> = {};
-    OUTLETS.forEach(outlet => {
+    scopedOutlets.forEach(outlet => {
       let sum = 0;
       for (let d = 1; d <= daysInMonth; d++) {
         sum += dailyMatrix.matrix[outlet]?.[d] || 0;
@@ -253,7 +259,7 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
       res[outlet] = sum;
     });
     return res;
-  }, [dailyMatrix, daysInMonth]);
+  }, [scopedOutlets, dailyMatrix, daysInMonth]);
 
   // Previous Month Calculations for Compare Last Month
   const prevMonthIdx = selectedMonth === 0 ? 11 : selectedMonth - 1;
@@ -265,8 +271,8 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
   // Previous Month MTD per outlet
   const prevMonthPerOutlet = useMemo(() => {
     const res: Record<string, number> = {};
-    OUTLETS.forEach(outlet => {
-      const outletMonths = allOutletsData?.[outlet] || {};
+    scopedOutlets.forEach(outlet => {
+      const outletMonths = findOutletData(allOutletsData, outlet) || {};
       let sum = 0;
       for (let d = 1; d <= daysInPrevMonth; d++) {
         const dateStr = `${prevMonthKey}-${String(d).padStart(2, '0')}`;
@@ -275,7 +281,7 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
       res[outlet] = sum;
     });
     return res;
-  }, [allOutletsData, prevMonthIdx, prevMonthYear, prevMonthKey, daysInPrevMonth, extractDailyValue]);
+  }, [scopedOutlets, allOutletsData, prevMonthIdx, prevMonthYear, prevMonthKey, daysInPrevMonth, extractDailyValue]);
 
   // Compare Last Month Data
   const compareMonthData = useMemo(() => {
@@ -621,16 +627,18 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
 
         <div className="flex flex-wrap items-center gap-3">
           {/* Area Selector */}
-          <select
-            value={activeArea}
-            onChange={(e) => setActiveArea(e.target.value)}
-            className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none cursor-pointer"
-          >
-            <option value="ALL">Semua Area</option>
-            <option value="JAKARTA">JAKARTA</option>
-            <option value="TANGGERANG">TANGGERANG</option>
-            <option value="BEKASI & CIBUBUR">BEKASI & CIBUBUR</option>
-          </select>
+          {!effectiveLockedOutlet && (
+            <select
+              value={activeArea}
+              onChange={(e) => setActiveArea(e.target.value)}
+              className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none cursor-pointer"
+            >
+              <option value="ALL">Semua Area</option>
+              <option value="JAKARTA">JAKARTA</option>
+              <option value="TANGGERANG">TANGGERANG</option>
+              <option value="BEKASI & CIBUBUR">BEKASI & CIBUBUR</option>
+            </select>
+          )}
 
           {/* Search */}
           <div className="relative">
@@ -837,7 +845,7 @@ export const RegionalMatrixReportTable: React.FC<RegionalMatrixReportProps> = ({
                     </td>
                     <td className="p-3 font-black text-white border-r border-white/5 bg-slate-950/80 sticky left-12 z-20 truncate">
                       <button
-                        onClick={() => onSelectOutlet && onSelectOutlet(outlet)}
+                        onClick={() => !effectiveLockedOutlet && onSelectOutlet && onSelectOutlet(outlet)}
                         className="hover:underline hover:text-amber-300 text-left cursor-pointer"
                       >
                         {outlet}

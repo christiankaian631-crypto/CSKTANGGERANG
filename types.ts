@@ -910,6 +910,7 @@ export interface Presence {
   lastOfflineAt?: string;
   status?: 'ONLINE' | 'OFFLINE';
   timestamp?: number;
+  tabSessionId?: string;
   outlet?: string;
   photoURL?: string;
   displayName?: string;

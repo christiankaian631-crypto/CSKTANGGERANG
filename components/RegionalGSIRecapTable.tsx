@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, INITIAL_GSI_STRUCTURE, getActiveOutletNames, findOutletData, extractAllGSIEntries, getOutletMonthData } from '../constants';
+import { OUTLETS, REGIONAL_AREAS, getAreaForOutlet, INITIAL_GSI_STRUCTURE, getActiveOutletNames, findOutletData, extractAllGSIEntries, getOutletMonthData, resolveLockedOutlet, getScopedRegionalOutletNames, normalizeOutletKey } from '../constants';
 import { GSIRow } from '../types';
 import { RegionalMatrixReportTable } from './RegionalMatrixReportTable';
 
@@ -75,22 +75,32 @@ export const RegionalGSIRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
+  const effectiveLockedOutlet = resolveLockedOutlet(allOutletsData, selectedOutlet);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeAreaFilter, setActiveAreaFilter] = useState(selectedArea || 'ALL');
   const [viewMode, setViewMode] = useState<'SUBJECT_TABLE' | 'MATRIX' | 'FULL' | 'RATINGS' | 'SUMMARY' | 'WEEKLY' | 'MONTHLY' | 'YTD' | 'COMPARE_LAST_WEEK' | 'COMPARE_LAST_MONTH'>('SUBJECT_TABLE');
-  const [subjectTableScope, setSubjectTableScope] = useState<'ALL' | 'JAKARTA' | 'TANGGERANG' | 'BEKASI & CIBUBUR' | 'COMPARE_AREAS' | 'OUTLET'>(selectedOutlet ? 'OUTLET' : 'ALL');
-  const [selectedSubjectOutlet, setSelectedSubjectOutlet] = useState<string>(selectedOutlet || getActiveOutletNames()[0] || 'SH CIPETE');
+  const [subjectTableScope, setSubjectTableScope] = useState<'ALL' | 'JAKARTA' | 'TANGGERANG' | 'BEKASI & CIBUBUR' | 'COMPARE_AREAS' | 'OUTLET'>((effectiveLockedOutlet || selectedOutlet) ? 'OUTLET' : 'ALL');
+  const [selectedSubjectOutlet, setSelectedSubjectOutlet] = useState<string>(effectiveLockedOutlet || selectedOutlet || getActiveOutletNames()[0] || 'SH CIPETE');
 
   React.useEffect(() => {
+    if (effectiveLockedOutlet) {
+      setActiveAreaFilter('ALL');
+      setSelectedSubjectOutlet(effectiveLockedOutlet);
+      setSubjectTableScope('OUTLET');
+      return;
+    }
     if (selectedArea) setActiveAreaFilter(selectedArea);
-  }, [selectedArea]);
+  }, [selectedArea, effectiveLockedOutlet]);
 
   React.useEffect(() => {
-    if (selectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setSelectedSubjectOutlet(effectiveLockedOutlet);
+      setSubjectTableScope('OUTLET');
+    } else if (selectedOutlet) {
       setSelectedSubjectOutlet(selectedOutlet);
       setSubjectTableScope('OUTLET');
     }
-  }, [selectedOutlet]);
+  }, [selectedOutlet, effectiveLockedOutlet]);
 
   const safeYear = (!selectedYear || isNaN(Number(selectedYear))) ? new Date().getFullYear() : Number(selectedYear);
   const safeMonth = (selectedMonth === undefined || selectedMonth === null || isNaN(Number(selectedMonth))) ? new Date().getMonth() : Math.max(0, Math.min(11, Number(selectedMonth)));
@@ -112,7 +122,7 @@ export const RegionalGSIRecapTable: React.FC<Props> = ({
 
   // Compute GSI recap per outlet
   const outletRecaps = useMemo<OutletGsiRecap[]>(() => {
-    const activeNames = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(allOutletsData || {})]));
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
     return activeNames.map(outletName => {
       const outletMonths = findOutletData(allOutletsData, outletName) || {};
       const mData = getOutletMonthData(outletMonths, selectedMonth, selectedYear) || {};
@@ -468,7 +478,7 @@ export const RegionalGSIRecapTable: React.FC<Props> = ({
   // "METODE REKAP GSI ADALAH DARI KE 5 SUBJECT YANG DI ISI = TOTAL RESPON NYA = 1 DI BAGI PERSENTASE RATA+ SETIAP POINT SUBJECT"
   const dailyMatrix = useMemo(() => {
     const matrix: Record<string, Record<number, { responses: number; percentage: number; hasData: boolean }>> = {};
-    const activeNames = Array.from(new Set([...getActiveOutletNames(), ...Object.keys(allOutletsData || {})]));
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
 
     activeNames.forEach(outletName => {
       const outletMonths = findOutletData(allOutletsData, outletName) || {};
@@ -986,16 +996,18 @@ export const RegionalGSIRecapTable: React.FC<Props> = ({
           </div>
 
           {/* Area Filter */}
-          <select
-            value={activeAreaFilter}
-            onChange={(e) => setActiveAreaFilter(e.target.value)}
-            className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none cursor-pointer"
-          >
-            <option value="ALL">Semua Area</option>
-            <option value="JAKARTA">JAKARTA</option>
-            <option value="TANGGERANG">TANGGERANG</option>
-            <option value="BEKASI & CIBUBUR">BEKASI & CIBUBUR</option>
-          </select>
+          {!effectiveLockedOutlet && (
+            <select
+              value={activeAreaFilter}
+              onChange={(e) => setActiveAreaFilter(e.target.value)}
+              className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none cursor-pointer"
+            >
+              <option value="ALL">Semua Area</option>
+              <option value="JAKARTA">JAKARTA</option>
+              <option value="TANGGERANG">TANGGERANG</option>
+              <option value="BEKASI & CIBUBUR">BEKASI & CIBUBUR</option>
+            </select>
+          )}
 
           {/* Search */}
           <div className="relative">
@@ -1285,72 +1297,74 @@ export const RegionalGSIRecapTable: React.FC<Props> = ({
             </div>
 
             {/* Scope Filter Buttons */}
-            <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-white/10">
-              <button
-                onClick={() => setSubjectTableScope('ALL')}
-                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  subjectTableScope === 'ALL'
-                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/20'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <i className="fas fa-globe mr-1"></i>Seluruh Regional
-              </button>
-              <button
-                onClick={() => setSubjectTableScope('JAKARTA')}
-                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  subjectTableScope === 'JAKARTA'
-                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <i className="fas fa-map-pin mr-1"></i>Jakarta
-              </button>
-              <button
-                onClick={() => setSubjectTableScope('TANGGERANG')}
-                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  subjectTableScope === 'TANGGERANG'
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/20'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <i className="fas fa-map-pin mr-1"></i>Tanggerang
-              </button>
-              <button
-                onClick={() => setSubjectTableScope('BEKASI & CIBUBUR')}
-                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  subjectTableScope === 'BEKASI & CIBUBUR'
-                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-500/20'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <i className="fas fa-map-pin mr-1"></i>Bekasi &amp; Cibubur
-              </button>
-              <button
-                onClick={() => setSubjectTableScope('COMPARE_AREAS')}
-                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  subjectTableScope === 'COMPARE_AREAS'
-                    ? 'bg-purple-600 text-white shadow-lg shadow-purple-500/20'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <i className="fas fa-code-compare mr-1"></i>Bandingkan Area
-              </button>
-              <button
-                onClick={() => setSubjectTableScope('OUTLET')}
-                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  subjectTableScope === 'OUTLET'
-                    ? 'bg-rose-600 text-white shadow-lg shadow-rose-500/20'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <i className="fas fa-store mr-1"></i>Per Outlet
-              </button>
-            </div>
+            {!effectiveLockedOutlet && (
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-white/10">
+                <button
+                  onClick={() => setSubjectTableScope('ALL')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    subjectTableScope === 'ALL'
+                      ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/20'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fas fa-globe mr-1"></i>Seluruh Regional
+                </button>
+                <button
+                  onClick={() => setSubjectTableScope('JAKARTA')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    subjectTableScope === 'JAKARTA'
+                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fas fa-map-pin mr-1"></i>Jakarta
+                </button>
+                <button
+                  onClick={() => setSubjectTableScope('TANGGERANG')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    subjectTableScope === 'TANGGERANG'
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/20'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fas fa-map-pin mr-1"></i>Tanggerang
+                </button>
+                <button
+                  onClick={() => setSubjectTableScope('BEKASI & CIBUBUR')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    subjectTableScope === 'BEKASI & CIBUBUR'
+                      ? 'bg-amber-600 text-white shadow-lg shadow-amber-500/20'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fas fa-map-pin mr-1"></i>Bekasi &amp; Cibubur
+                </button>
+                <button
+                  onClick={() => setSubjectTableScope('COMPARE_AREAS')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    subjectTableScope === 'COMPARE_AREAS'
+                      ? 'bg-purple-600 text-white shadow-lg shadow-purple-500/20'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fas fa-code-compare mr-1"></i>Bandingkan Area
+                </button>
+                <button
+                  onClick={() => setSubjectTableScope('OUTLET')}
+                  className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    subjectTableScope === 'OUTLET'
+                      ? 'bg-rose-600 text-white shadow-lg shadow-rose-500/20'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fas fa-store mr-1"></i>Per Outlet
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Outlet Selector when in OUTLET mode */}
-          {subjectTableScope === 'OUTLET' && (
+          {!effectiveLockedOutlet && subjectTableScope === 'OUTLET' && (
             <div className="flex items-center gap-3 bg-slate-950/80 p-3 rounded-2xl border border-white/10">
               <span className="text-xs font-bold text-slate-300">Pilih Outlet:</span>
               <select

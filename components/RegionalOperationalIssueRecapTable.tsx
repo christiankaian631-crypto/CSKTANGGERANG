@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { OperationalIssueCategory, OperationalIssueRecord } from '../types';
-import { getActiveOutletNames, getAreaForOutlet, findOutletData, normalizeOutletKey } from '../constants';
+import { getActiveOutletNames, getAreaForOutlet, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 
@@ -66,12 +66,14 @@ export const RegionalOperationalIssueRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
-  const [filterOutlet, setFilterOutlet] = useState<string>(selectedOutlet || 'ALL');
+  const [updateVersion, setUpdateVersion] = useState<number>(0);
+  const sourceData = useMemo(() => allOutletsData || data || {}, [allOutletsData, data, updateVersion]);
+  const effectiveLockedOutlet = resolveLockedOutlet(sourceData, selectedOutlet);
+  const [filterOutlet, setFilterOutlet] = useState<string>(effectiveLockedOutlet || selectedOutlet || 'ALL');
   const [filterCategory, setFilterCategory] = useState<'ALL' | OperationalIssueCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'SUMMARY_KATEGORI' | 'MATRIKS_TANGGAL' | 'DETAIL_LOG'>('SUMMARY_KATEGORI');
   const [detailModal, setDetailModal] = useState<{ outlet: string; dateStr: string; items: OperationalIssueRecord[] } | null>(null);
-  const [updateVersion, setUpdateVersion] = useState<number>(0);
 
   useEffect(() => {
     const handleUpdate = () => setUpdateVersion(v => v + 1);
@@ -80,8 +82,8 @@ export const RegionalOperationalIssueRecapTable: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    setFilterOutlet(selectedOutlet || 'ALL');
-  }, [selectedOutlet]);
+    setFilterOutlet(effectiveLockedOutlet || selectedOutlet || 'ALL');
+  }, [selectedOutlet, effectiveLockedOutlet]);
 
   const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth] || 'Bulan';
@@ -91,14 +93,12 @@ export const RegionalOperationalIssueRecapTable: React.FC<Props> = ({
   }, [selectedYear, selectedMonth]);
 
   const activeOutletList = useMemo(() => {
-    const base = getActiveOutletNames();
-    if (selectedArea && selectedArea !== 'ALL') {
+    const base = getScopedRegionalOutletNames(sourceData, effectiveLockedOutlet, selectedOutlet);
+    if (!effectiveLockedOutlet && selectedArea && selectedArea !== 'ALL') {
       return base.filter(o => getAreaForOutlet(o).toUpperCase() === selectedArea.toUpperCase());
     }
     return base;
-  }, [selectedArea]);
-
-  const sourceData = useMemo(() => allOutletsData || data || {}, [allOutletsData, data, updateVersion]);
+  }, [sourceData, effectiveLockedOutlet, selectedOutlet, selectedArea]);
 
   // Extract all period records across outlets
   const allPeriodIssues = useMemo(() => {
@@ -568,19 +568,21 @@ export const RegionalOperationalIssueRecapTable: React.FC<Props> = ({
             ))}
           </select>
 
-          <select
-            value={filterOutlet}
-            onChange={(e) => {
-              setFilterOutlet(e.target.value);
-              onSelectOutlet?.(e.target.value === 'ALL' ? '' : e.target.value);
-            }}
-            className="bg-slate-950 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
-          >
-            <option value="ALL">Semua Outlet ({activeOutletList.length})</option>
-            {activeOutletList.map(o => (
-              <option key={o} value={o}>{o}</option>
-            ))}
-          </select>
+          {!effectiveLockedOutlet && (
+            <select
+              value={filterOutlet}
+              onChange={(e) => {
+                setFilterOutlet(e.target.value);
+                onSelectOutlet?.(e.target.value === 'ALL' ? '' : e.target.value);
+              }}
+              className="bg-slate-950 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
+            >
+              <option value="ALL">Semua Outlet ({activeOutletList.length})</option>
+              {activeOutletList.map(o => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
+          )}
 
           <input
             type="text"
@@ -683,7 +685,7 @@ export const RegionalOperationalIssueRecapTable: React.FC<Props> = ({
                   {outletBreakdown.map((row, idx) => (
                     <tr
                       key={row.outlet}
-                      onClick={() => setFilterOutlet(prev => prev === row.outlet ? 'ALL' : row.outlet)}
+                      onClick={() => !effectiveLockedOutlet && setFilterOutlet(prev => prev === row.outlet ? 'ALL' : row.outlet)}
                       className="hover:bg-white/[0.04] cursor-pointer transition-colors"
                     >
                       <td className="px-4 py-3 text-slate-400 font-bold">{idx + 1}</td>

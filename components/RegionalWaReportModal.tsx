@@ -4,7 +4,9 @@ import {
   getActiveOutletNames, 
   MONTHS, 
   getActiveRegionalAreas,
-  getAreaForOutlet
+  getAreaForOutlet,
+  resolveLockedOutlet,
+  getScopedRegionalOutletNames
 } from '../constants';
 import { 
   buildSingleOutletWaReport, 
@@ -24,6 +26,7 @@ interface Props {
   initialScope?: WaReportScope;
   initialSelectedOutlet?: string;
   initialSelectedArea?: string;
+  lockedOutlet?: string;
   showToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -37,31 +40,37 @@ export const RegionalWaReportModal: React.FC<Props> = ({
   initialScope = 'SELECTED',
   initialSelectedOutlet = 'SH CIPETE',
   initialSelectedArea = 'JAKARTA',
+  lockedOutlet,
   showToast
 }) => {
-  const [reportScope, setReportScope] = useState<WaReportScope>(initialScope || 'SELECTED');
+  const effectiveLockedOutlet = useMemo(
+    () => resolveLockedOutlet(allOutletsData, initialSelectedOutlet, lockedOutlet),
+    [allOutletsData, initialSelectedOutlet, lockedOutlet]
+  );
+
+  const [reportScope, setReportScope] = useState<WaReportScope>(effectiveLockedOutlet ? 'SELECTED' : (initialScope || 'SELECTED'));
   const [reportPeriod, setReportPeriod] = useState<WaReportPeriod>('MTD');
-  const [selectedOutlet, setSelectedOutlet] = useState<string>(initialSelectedOutlet || 'SH CIPETE');
+  const [selectedOutlet, setSelectedOutlet] = useState<string>(effectiveLockedOutlet || initialSelectedOutlet || 'SH CIPETE');
   const [selectedArea, setSelectedArea] = useState<string>(initialSelectedArea || 'JAKARTA');
   const [isCopied, setIsCopied] = useState<boolean>(false);
 
   React.useEffect(() => {
-    if (initialScope) {
+    if (effectiveLockedOutlet) {
+      setReportScope('SELECTED');
+      setSelectedOutlet(effectiveLockedOutlet);
+    } else if (initialScope) {
       setReportScope(initialScope);
     }
-  }, [initialScope, isOpen]);
+  }, [effectiveLockedOutlet, initialScope, isOpen]);
 
   const activeRegionalAreas = useMemo(() => getActiveRegionalAreas(), []);
 
   const activeOutlets = useMemo(() => {
-    const fromConfig = getActiveOutletNames();
-    const fromData = Object.keys(allOutletsData || {});
-    const combined = Array.from(new Set([...fromConfig, ...fromData]));
-    return combined.filter(name => {
-      const d = allOutletsData?.[name];
-      return !d || !d.isDeleted;
-    });
-  }, [allOutletsData]);
+    if (effectiveLockedOutlet) {
+      return [effectiveLockedOutlet];
+    }
+    return getScopedRegionalOutletNames(allOutletsData, lockedOutlet, initialSelectedOutlet);
+  }, [allOutletsData, effectiveLockedOutlet, lockedOutlet, initialSelectedOutlet]);
 
   React.useEffect(() => {
     if (initialSelectedOutlet && activeOutlets.includes(initialSelectedOutlet)) {
@@ -176,48 +185,55 @@ export const RegionalWaReportModal: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Cakupan:</span>
-              <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => setReportScope('SELECTED')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
-                    reportScope === 'SELECTED'
-                      ? 'bg-emerald-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <i className="fas fa-store text-[10px]"></i>
-                  <span>Outlet Terpilih</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReportScope('AREA')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
-                    reportScope === 'AREA'
-                      ? 'bg-amber-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <i className="fas fa-map-marker-alt text-[10px]"></i>
-                  <span>Area</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReportScope('ALL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
-                    reportScope === 'ALL'
-                      ? 'bg-indigo-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <i className="fas fa-layer-group text-[10px]"></i>
-                  <span>Seluruh Outlet</span>
-                </button>
-              </div>
+              {effectiveLockedOutlet ? (
+                <div className="px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1.5">
+                  <i className="fas fa-lock text-[10px]"></i>
+                  <span>Khusus Outlet: {effectiveLockedOutlet}</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setReportScope('SELECTED')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
+                      reportScope === 'SELECTED'
+                        ? 'bg-emerald-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <i className="fas fa-store text-[10px]"></i>
+                    <span>Outlet Terpilih</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportScope('AREA')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
+                      reportScope === 'AREA'
+                        ? 'bg-amber-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <i className="fas fa-map-marker-alt text-[10px]"></i>
+                    <span>Area</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportScope('ALL')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer ${
+                      reportScope === 'ALL'
+                        ? 'bg-indigo-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <i className="fas fa-layer-group text-[10px]"></i>
+                    <span>Seluruh Outlet</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Target Selectors */}
-            {reportScope === 'SELECTED' && (
+            {reportScope === 'SELECTED' && !effectiveLockedOutlet && (
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Outlet:</span>
                 <select

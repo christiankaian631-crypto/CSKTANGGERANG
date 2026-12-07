@@ -12,7 +12,9 @@ import {
   getActiveOutletNames,
   getActiveRegionalAreas,
   findOutletData,
-  normalizeOutletKey
+  normalizeOutletKey,
+  resolveLockedOutlet,
+  getScopedRegionalOutletNames
 } from '../constants';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -126,19 +128,25 @@ export const RegionalWeeklyOvertimeRecapTable: React.FC<Props> = ({
     return 'OTHER';
   };
 
+  const effectiveLockedOutlet = useMemo(
+    () => resolveLockedOutlet(allOutletsData, selectedOutlet),
+    [allOutletsData, selectedOutlet]
+  );
+
   // Determine target outlets
   const displayedOutlets = useMemo(() => {
-    const activeNames = getActiveOutletNames() as Outlet[];
-    const activeAreas = getActiveRegionalAreas();
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, undefined, selectedOutlet) as Outlet[];
+    const activeAreas = getActiveRegionalAreas(activeNames);
     let list: Outlet[] = [...activeNames];
-    if (localArea !== 'ALL' && activeAreas[localArea]) {
+    if (!effectiveLockedOutlet && localArea !== 'ALL' && activeAreas[localArea]) {
       list = activeAreas[localArea];
     }
     if (localOutlet && localOutlet !== 'ALL') {
-      list = list.filter(o => o === localOutlet);
+      const canonLocal = normalizeOutletKey(localOutlet);
+      list = list.filter(o => normalizeOutletKey(o) === canonLocal);
     }
     return list;
-  }, [localArea, localOutlet]);
+  }, [allOutletsData, selectedOutlet, effectiveLockedOutlet, localArea, localOutlet]);
 
   // Group outlets by area
   const areaGroups = useMemo(() => {
@@ -973,27 +981,29 @@ export const RegionalWeeklyOvertimeRecapTable: React.FC<Props> = ({
 
         {/* AREA & OUTLET SELECTOR PILLS */}
         <div className="pt-3 border-t border-white/5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Filter Area:</span>
-            {['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'].map(area => (
-              <button
-                key={area}
-                onClick={() => {
-                  setLocalArea(area);
-                  if (area !== 'ALL' && localOutlet && !REGIONAL_AREAS[area]?.includes(localOutlet as Outlet)) {
-                    setLocalOutlet('');
-                  }
-                }}
-                className={`px-3 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  localArea === area
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
-                    : 'bg-slate-950 text-slate-400 hover:text-white border border-white/5'
-                }`}
-              >
-                {area === 'ALL' ? '🌐 Semua Area' : `📍 ${area}`}
-              </button>
-            ))}
-          </div>
+          {!effectiveLockedOutlet && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Filter Area:</span>
+              {['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'].map(area => (
+                <button
+                  key={area}
+                  onClick={() => {
+                    setLocalArea(area);
+                    if (area !== 'ALL' && localOutlet && !REGIONAL_AREAS[area]?.includes(localOutlet as Outlet)) {
+                      setLocalOutlet('');
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    localArea === area
+                      ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-white/5'
+                  }`}
+                >
+                  {area === 'ALL' ? '🌐 Semua Area' : `📍 ${area}`}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Search Outlet or Staff */}
           <div className="relative min-w-[200px]">

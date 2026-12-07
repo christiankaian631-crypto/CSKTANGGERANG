@@ -245,25 +245,35 @@ export const RegionalSummaryReportRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
+  const isLockedSingleOutlet = Boolean(
+    selectedOutlet &&
+    selectedOutlet !== 'ALL' &&
+    (items.length === 0 || items.every(it => normalizeOutletKey(it.outlet) === normalizeOutletKey(selectedOutlet)))
+  );
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedAreaFilter, setSelectedAreaFilter] = useState<string>(selectedArea || 'ALL');
+  const [selectedAreaFilter, setSelectedAreaFilter] = useState<string>(isLockedSingleOutlet ? 'ALL' : (selectedArea || 'ALL'));
   const [columnSection, setColumnSection] = useState<'ALL' | 'REV_FOOD' | 'OPEX' | 'CHEM_MKT' | 'OVERTIME' | 'MANPOWER' | 'QA_3MONTH' | 'ENERGY_LEDGER' | 'OT_GSI_CPA'>('ALL');
   const [isExporting, setIsExporting] = useState(false);
 
   React.useEffect(() => {
+    if (isLockedSingleOutlet) {
+      setSelectedAreaFilter('ALL');
+      return;
+    }
     if (selectedArea) setSelectedAreaFilter(selectedArea);
-  }, [selectedArea]);
+  }, [selectedArea, isLockedSingleOutlet]);
 
   // Filtered items
   const filteredItems = useMemo(() => {
     return items.filter(it => {
-      if (selectedOutlet && selectedOutlet !== 'ALL' && it.outlet !== selectedOutlet) return false;
+      if (selectedOutlet && selectedOutlet !== 'ALL' && normalizeOutletKey(it.outlet) !== normalizeOutletKey(selectedOutlet)) return false;
       const matchSearch = !searchQuery || it.outlet.toLowerCase().includes(searchQuery.toLowerCase()) ||
                           it.area.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchArea = selectedAreaFilter === 'ALL' || it.area.toUpperCase() === selectedAreaFilter.toUpperCase();
+      const matchArea = isLockedSingleOutlet || selectedAreaFilter === 'ALL' || it.area.toUpperCase() === selectedAreaFilter.toUpperCase();
       return matchSearch && matchArea;
     });
-  }, [items, searchQuery, selectedAreaFilter, selectedOutlet]);
+  }, [items, searchQuery, selectedAreaFilter, selectedOutlet, isLockedSingleOutlet]);
 
   // Group items by Area
   const groupedItems = useMemo(() => {
@@ -871,17 +881,19 @@ export const RegionalSummaryReportRecapTable: React.FC<Props> = ({
           </div>
 
           {/* Area Filter Tabs */}
-          <div className="flex items-center bg-slate-950/60 p-1 rounded-xl border border-white/5 text-[10px] font-bold">
-            {(['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'] as const).map(a => (
-              <button
-                key={a}
-                onClick={() => setSelectedAreaFilter(a)}
-                className={`px-2.5 py-1.5 rounded-lg transition-all uppercase ${selectedAreaFilter === a ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'}`}
-              >
-                {a === 'ALL' ? 'Semua Area' : a}
-              </button>
-            ))}
-          </div>
+          {!isLockedSingleOutlet && (
+            <div className="flex items-center bg-slate-950/60 p-1 rounded-xl border border-white/5 text-[10px] font-bold">
+              {(['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'] as const).map(a => (
+                <button
+                  key={a}
+                  onClick={() => setSelectedAreaFilter(a)}
+                  className={`px-2.5 py-1.5 rounded-lg transition-all uppercase ${selectedAreaFilter === a ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                >
+                  {a === 'ALL' ? 'Semua Area' : a}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Search Input */}
           <div className="relative flex-1 sm:w-44">

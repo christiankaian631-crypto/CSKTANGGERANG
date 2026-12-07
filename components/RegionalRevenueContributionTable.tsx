@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { OUTLETS, getAreaForOutlet, MONTHS, getActiveOutletNames, findOutletData, normalizeOutletKey } from '../constants';
+import { OUTLETS, getAreaForOutlet, MONTHS, getActiveOutletNames, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import { AppState } from '../types';
 
 interface Props {
@@ -55,15 +55,14 @@ export const RegionalRevenueContributionTable: React.FC<Props> = ({
   const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth];
 
+  const effectiveLockedOutlet = useMemo(
+    () => resolveLockedOutlet(allOutletsData, selectedOutlet),
+    [allOutletsData, selectedOutlet]
+  );
+
   const activeOutletsList = useMemo(() => {
-    const fromConfig = getActiveOutletNames();
-    const fromData = Object.keys(allOutletsData || {});
-    const combined = Array.from(new Set([...fromConfig, ...fromData]));
-    return combined.filter(name => {
-      const d = findOutletData(allOutletsData, name);
-      return !d || !d.isDeleted;
-    });
-  }, [allOutletsData]);
+    return getScopedRegionalOutletNames(allOutletsData, undefined, selectedOutlet);
+  }, [allOutletsData, selectedOutlet]);
 
   // Filtered Outlets list
   const filteredOutlets = useMemo(() => {
@@ -577,46 +576,48 @@ export const RegionalRevenueContributionTable: React.FC<Props> = ({
 
         {/* FILTERS & VIEW PERIOD SELECTOR */}
         <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Filter Area */}
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Area:</span>
-              <div className="flex rounded-xl overflow-hidden border border-white/10 bg-slate-950 p-1">
-                {['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'].map(area => (
-                  <button
-                    key={area}
-                    type="button"
-                    onClick={() => setActiveArea(area)}
-                    className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase transition-all ${
-                      activeArea === area
-                        ? 'bg-emerald-500 text-slate-950 shadow-md'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {area === 'ALL' ? 'Semua Area' : area}
-                  </button>
-                ))}
+          {!effectiveLockedOutlet && (
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Filter Area */}
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Area:</span>
+                <div className="flex rounded-xl overflow-hidden border border-white/10 bg-slate-950 p-1">
+                  {['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'].map(area => (
+                    <button
+                      key={area}
+                      type="button"
+                      onClick={() => setActiveArea(area)}
+                      className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase transition-all ${
+                        activeArea === area
+                          ? 'bg-emerald-500 text-slate-950 shadow-md'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {area === 'ALL' ? 'Semua Area' : area}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Filter Outlet */}
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Outlet:</span>
+                <select
+                  value={activeOutlet}
+                  onChange={(e) => {
+                    setActiveOutlet(e.target.value);
+                    onSelectOutlet?.(e.target.value);
+                  }}
+                  className="bg-slate-950 border border-white/10 text-white text-xs font-bold rounded-xl px-3 py-1.5 outline-none focus:border-emerald-500 cursor-pointer"
+                >
+                  <option value="ALL">Semua Outlet ({filteredOutlets.length})</option>
+                  {filteredOutlets.map(o => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
               </div>
             </div>
-
-            {/* Filter Outlet */}
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Outlet:</span>
-              <select
-                value={activeOutlet}
-                onChange={(e) => {
-                  setActiveOutlet(e.target.value);
-                  onSelectOutlet?.(e.target.value);
-                }}
-                className="bg-slate-950 border border-white/10 text-white text-xs font-bold rounded-xl px-3 py-1.5 outline-none focus:border-emerald-500 cursor-pointer"
-              >
-                <option value="ALL">Semua Outlet ({filteredOutlets.length})</option>
-                {filteredOutlets.map(o => (
-                  <option key={o} value={o}>{o}</option>
-                ))}
-              </select>
-            </div>
-          </div>
+          )}
 
           {/* 4 View Periods: HARIAN, WEEKLY, MONTHLY, YTD */}
           <div className="flex rounded-xl overflow-hidden border border-white/10 bg-slate-950 p-1 self-start md:self-auto">

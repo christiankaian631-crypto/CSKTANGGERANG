@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { VoidBillRecord } from '../types';
-import { OUTLETS, getActiveOutletNames, findOutletData, normalizeOutletKey } from '../constants';
+import { OUTLETS, getActiveOutletNames, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 
@@ -34,11 +34,15 @@ export const RegionalVoidBillRecapTable: React.FC<Props> = ({
   onSelectOutlet,
   showToast
 }) => {
-  const [filterOutlet, setFilterOutlet] = useState<string>(selectedOutlet || 'ALL');
+  const [updateVersion, setUpdateVersion] = useState<number>(0);
+  const sourceData = useMemo(() => {
+    return allOutletsData || data || {};
+  }, [allOutletsData, data, updateVersion]);
+  const effectiveLockedOutlet = resolveLockedOutlet(sourceData, selectedOutlet);
+  const [filterOutlet, setFilterOutlet] = useState<string>(effectiveLockedOutlet || selectedOutlet || 'ALL');
   const [searchStaff, setSearchStaff] = useState<string>('');
   const [minFrequencyFilter, setMinFrequencyFilter] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<'STAFF_RANKING' | 'OUTLET_SUMMARY' | 'TRANSACTIONS'>('STAFF_RANKING');
-  const [updateVersion, setUpdateVersion] = useState<number>(0);
 
   // Real-time listener for void bill submissions from any outlet
   React.useEffect(() => {
@@ -54,21 +58,19 @@ export const RegionalVoidBillRecapTable: React.FC<Props> = ({
   }, []);
 
   React.useEffect(() => {
-    if (selectedOutlet) {
+    if (effectiveLockedOutlet) {
+      setFilterOutlet(effectiveLockedOutlet);
+    } else if (selectedOutlet) {
       setFilterOutlet(selectedOutlet);
     }
-  }, [selectedOutlet]);
+  }, [selectedOutlet, effectiveLockedOutlet]);
 
   const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
   const monthName = MONTH_NAMES[selectedMonth] || 'Bulan';
 
   const activeOutletList = useMemo(() => {
-    return getActiveOutletNames();
-  }, []);
-
-  const sourceData = useMemo(() => {
-    return allOutletsData || data || {};
-  }, [allOutletsData, data, updateVersion]);
+    return getScopedRegionalOutletNames(sourceData, effectiveLockedOutlet, selectedOutlet);
+  }, [sourceData, effectiveLockedOutlet, selectedOutlet]);
 
   // Aggregate all void bills across all outlets for the selected period
   const allPeriodVoidBills = useMemo(() => {
@@ -573,22 +575,24 @@ export const RegionalVoidBillRecapTable: React.FC<Props> = ({
 
         {/* Filter Bar */}
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/5 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Filter Outlet:</span>
-            <select
-              value={filterOutlet}
-              onChange={e => {
-                setFilterOutlet(e.target.value);
-                onSelectOutlet?.(e.target.value);
-              }}
-              className="bg-slate-950 px-2.5 py-1.5 rounded-lg border border-white/10 text-white text-xs outline-none focus:border-rose-500"
-            >
-              <option value="ALL">Semua Outlet (Regional)</option>
-              {activeOutletList.map(o => (
-                <option key={o} value={o}>{o}</option>
-              ))}
-            </select>
-          </div>
+          {!effectiveLockedOutlet && (
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Filter Outlet:</span>
+              <select
+                value={filterOutlet}
+                onChange={e => {
+                  setFilterOutlet(e.target.value);
+                  onSelectOutlet?.(e.target.value);
+                }}
+                className="bg-slate-950 px-2.5 py-1.5 rounded-lg border border-white/10 text-white text-xs outline-none focus:border-rose-500"
+              >
+                <option value="ALL">Semua Outlet (Regional)</option>
+                {activeOutletList.map(o => (
+                  <option key={o} value={o}>{o}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {activeTab === 'STAFF_RANKING' && (
             <div className="flex items-center gap-2">
@@ -606,10 +610,10 @@ export const RegionalVoidBillRecapTable: React.FC<Props> = ({
             </div>
           )}
 
-          {(filterOutlet !== 'ALL' || searchStaff || minFrequencyFilter > 0) && (
+          {((!effectiveLockedOutlet && filterOutlet !== 'ALL') || searchStaff || minFrequencyFilter > 0) && (
             <button
               onClick={() => {
-                setFilterOutlet('ALL');
+                if (!effectiveLockedOutlet) setFilterOutlet('ALL');
                 setSearchStaff('');
                 setMinFrequencyFilter(0);
               }}

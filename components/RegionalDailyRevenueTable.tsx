@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import { Outlet } from '../types';
-import { MONTHS, OUTLETS, getAreaForOutlet, getActiveOutletNames, findOutletData, normalizeOutletKey } from '../constants';
+import { MONTHS, OUTLETS, getAreaForOutlet, getActiveOutletNames, findOutletData, normalizeOutletKey, resolveLockedOutlet, getScopedRegionalOutletNames } from '../constants';
 
 interface Props {
   data: Record<string, any>;
@@ -68,15 +68,29 @@ export const RegionalDailyRevenueTable: React.FC<Props> = ({
     return `${safeYear}-${String(safeMonth + 1).padStart(2, '0')}`;
   }, [safeYear, safeMonth]);
 
+  const effectiveLockedOutlet = useMemo(
+    () => resolveLockedOutlet(data, initialOutlet),
+    [data, initialOutlet]
+  );
+
+  React.useEffect(() => {
+    if (effectiveLockedOutlet) {
+      setInternalOutlet(effectiveLockedOutlet);
+      setInternalArea(getAreaForOutlet(effectiveLockedOutlet));
+    } else if (initialOutlet !== undefined) {
+      setInternalOutlet(initialOutlet || '');
+    }
+  }, [effectiveLockedOutlet, initialOutlet]);
+
   // Compute active outlets
   const targetOutlets = useMemo(() => {
-    const baseList = displayedOutlets && displayedOutlets.length > 0 
-      ? displayedOutlets 
-      : Array.from(new Set([...getActiveOutletNames(), ...Object.keys(data || {})])).filter(o => !findOutletData(data, o)?.isDeleted) as Outlet[];
+    const baseList = (displayedOutlets && displayedOutlets.length > 0
+      ? displayedOutlets
+      : getScopedRegionalOutletNames(data, undefined, initialOutlet)) as Outlet[];
 
     return baseList.filter(outlet => {
       const area = getAreaForOutlet(outlet);
-      if (internalArea !== 'ALL' && area !== internalArea) return false;
+      if (!effectiveLockedOutlet && internalArea !== 'ALL' && area !== internalArea) return false;
       if (internalOutlet && internalOutlet !== 'ALL' && normalizeOutletKey(outlet) !== normalizeOutletKey(internalOutlet)) return false;
       if (searchOutlet.trim()) {
         const q = searchOutlet.toLowerCase();
@@ -84,7 +98,7 @@ export const RegionalDailyRevenueTable: React.FC<Props> = ({
       }
       return true;
     });
-  }, [displayedOutlets, data, internalArea, internalOutlet, searchOutlet]);
+  }, [displayedOutlets, data, initialOutlet, effectiveLockedOutlet, internalArea, internalOutlet, searchOutlet]);
 
   // Helper to extract Daily Revenue for an outlet
   const extractOutletDailyRevenue = (outletMonths: any, dateStr: string, day: number) => {
@@ -617,34 +631,38 @@ export const RegionalDailyRevenueTable: React.FC<Props> = ({
 
           {/* Filter Dropdowns */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Filter Area */}
-            <select
-              value={internalArea}
-              onChange={(e) => {
-                setInternalArea(e.target.value);
-                if (e.target.value !== 'ALL' && internalOutlet && getAreaForOutlet(internalOutlet) !== e.target.value) {
-                  setInternalOutlet('');
-                }
-              }}
-              className="bg-slate-950 border border-amber-500/40 rounded-xl px-2.5 py-1.5 text-amber-300 font-black text-[10px] outline-none tracking-wider uppercase cursor-pointer"
-            >
-              <option value="ALL">🌐 SEMUA AREA</option>
-              <option value="JAKARTA">📍 JAKARTA</option>
-              <option value="TANGGERANG">📍 TANGGERANG</option>
-              <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
-            </select>
+            {!effectiveLockedOutlet && (
+              <>
+                {/* Filter Area */}
+                <select
+                  value={internalArea}
+                  onChange={(e) => {
+                    setInternalArea(e.target.value);
+                    if (e.target.value !== 'ALL' && internalOutlet && getAreaForOutlet(internalOutlet) !== e.target.value) {
+                      setInternalOutlet('');
+                    }
+                  }}
+                  className="bg-slate-950 border border-amber-500/40 rounded-xl px-2.5 py-1.5 text-amber-300 font-black text-[10px] outline-none tracking-wider uppercase cursor-pointer"
+                >
+                  <option value="ALL">🌐 SEMUA AREA</option>
+                  <option value="JAKARTA">📍 JAKARTA</option>
+                  <option value="TANGGERANG">📍 TANGGERANG</option>
+                  <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
+                </select>
 
-            {/* Filter Outlet */}
-            <select
-              value={internalOutlet}
-              onChange={(e) => setInternalOutlet(e.target.value)}
-              className="bg-slate-950 border border-indigo-500/40 rounded-xl px-2.5 py-1.5 text-white font-black text-[10px] outline-none tracking-wider uppercase cursor-pointer"
-            >
-              <option value="">-- SEMUA OUTLET --</option>
-              {OUTLETS.map(o => (
-                <option key={o} value={o}>{o}</option>
-              ))}
-            </select>
+                {/* Filter Outlet */}
+                <select
+                  value={internalOutlet}
+                  onChange={(e) => setInternalOutlet(e.target.value)}
+                  className="bg-slate-950 border border-indigo-500/40 rounded-xl px-2.5 py-1.5 text-white font-black text-[10px] outline-none tracking-wider uppercase cursor-pointer"
+                >
+                  <option value="">-- SEMUA OUTLET --</option>
+                  {OUTLETS.map(o => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </>
+            )}
 
             {/* Day Type Filter for PER_TANGGAL mode */}
             {viewMode === 'PER_TANGGAL' && (

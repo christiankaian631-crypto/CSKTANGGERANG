@@ -13,7 +13,8 @@ import {
   findOutletData,
   getOutletMonthData,
   extractAllGSIEntries,
-  normalizeOutletKey
+  normalizeOutletKey,
+  getScopedRegionalOutletNames
 } from '../constants';
 import { createDefaultManpowerData, calculateManpowerSummary, extractOutletManpowerMap, resolveOutletManpowerData } from '../lib/manpowerUtils';
 import { calculateReceivingSheetTotalBelanja } from '../lib/moduleAnalytics';
@@ -92,6 +93,7 @@ interface Props {
   onSelectOutlet?: (outlet: string) => void;
   selectedArea?: string;
   onSelectArea?: (area: string) => void;
+  lockedOutlet?: string;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   onUpdate?: (path: any, val: any) => void;
 }
@@ -134,6 +136,7 @@ export const RegionalSummaryDashboard: React.FC<Props> = ({
   onSelectOutlet,
   selectedArea,
   onSelectArea,
+  lockedOutlet,
   showToast,
   onUpdate,
 }) => {
@@ -170,11 +173,8 @@ export const RegionalSummaryDashboard: React.FC<Props> = ({
   }, []);
 
   const activeNames = useMemo(() => {
-    return getActiveOutletNames(activeOutletConfigs).filter(name => {
-      const d = findOutletData(data, name);
-      return !d || !d.isDeleted;
-    });
-  }, [activeOutletConfigs, data]);
+    return getScopedRegionalOutletNames(data, lockedOutlet, selectedOutlet, activeOutletConfigs);
+  }, [activeOutletConfigs, data, lockedOutlet, selectedOutlet]);
 
   const activeRegionalAreas = useMemo(() => {
     return getActiveRegionalAreas(activeNames);

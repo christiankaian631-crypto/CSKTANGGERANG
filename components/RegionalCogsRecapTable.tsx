@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { getAreaForOutlet, getActiveOutletNames, findOutletData } from '../constants';
+import { getAreaForOutlet, getActiveOutletNames, findOutletData, resolveLockedOutlet, getScopedRegionalOutletNames, normalizeOutletKey } from '../constants';
 import { AppState } from '../types';
 
 interface Props {
@@ -108,16 +108,15 @@ export const RegionalCogsRecapTable: React.FC<Props> = ({
     return `Tgl ${filterStartDay} - ${filterCutoffDay}`;
   }, [filterCutoffMode, filterStartDay, filterCutoffDay, daysInMonth]);
 
+  const effectiveLockedOutlet = useMemo(
+    () => resolveLockedOutlet(allOutletsData, selectedOutlet),
+    [allOutletsData, selectedOutlet]
+  );
+
   // List of all active outlets
   const activeOutletsList = useMemo(() => {
-    const fromConfig = getActiveOutletNames();
-    const fromData = Object.keys(allOutletsData || {});
-    const combined = Array.from(new Set([...fromConfig, ...fromData]));
-    return combined.filter(name => {
-      const d = findOutletData(allOutletsData, name);
-      return !d || !d.isDeleted;
-    });
-  }, [allOutletsData]);
+    return getScopedRegionalOutletNames(allOutletsData, undefined, selectedOutlet);
+  }, [allOutletsData, selectedOutlet]);
 
   // Compute 12 metrics per outlet
   const outletsDataList: OutletCogsRowData[] = useMemo(() => {
@@ -371,15 +370,15 @@ export const RegionalCogsRecapTable: React.FC<Props> = ({
   // Filtered rows based on Area, Outlet & Search
   const filteredRows = useMemo(() => {
     return outletsDataList.filter(row => {
-      if (activeArea !== 'ALL' && row.area.toUpperCase() !== activeArea.toUpperCase()) return false;
-      if (activeOutlet !== 'ALL' && row.outlet !== activeOutlet) return false;
+      if (!effectiveLockedOutlet && activeArea !== 'ALL' && row.area.toUpperCase() !== activeArea.toUpperCase()) return false;
+      if (activeOutlet !== 'ALL' && normalizeOutletKey(row.outlet) !== normalizeOutletKey(activeOutlet)) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         if (!row.outlet.toLowerCase().includes(q) && !row.area.toLowerCase().includes(q)) return false;
       }
       return true;
     });
-  }, [outletsDataList, activeArea, activeOutlet, searchTerm]);
+  }, [outletsDataList, effectiveLockedOutlet, activeArea, activeOutlet, searchTerm]);
 
   // Group by Area
   const areaGroups = useMemo(() => {
@@ -698,21 +697,23 @@ export const RegionalCogsRecapTable: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 p-4 rounded-2xl border border-white/10 shadow-xl backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-3">
           {/* Area Filter Buttons */}
-          <div className="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-white/10">
-            {['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'].map(a => (
-              <button
-                key={a}
-                onClick={() => setActiveArea(a)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
-                  activeArea === a
-                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                {a === 'ALL' ? 'Semua Area' : a}
-              </button>
-            ))}
-          </div>
+          {!effectiveLockedOutlet && (
+            <div className="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-white/10">
+              {['ALL', 'JAKARTA', 'TANGGERANG', 'BEKASI & CIBUBUR'].map(a => (
+                <button
+                  key={a}
+                  onClick={() => setActiveArea(a)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
+                    activeArea === a
+                      ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {a === 'ALL' ? 'Semua Area' : a}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Search Box */}
           <div className="relative">

@@ -10,7 +10,9 @@ import {
   getActiveRegionalAreas,
   findOutletData,
   getOutletMonthData,
-  normalizeOutletKey
+  normalizeOutletKey,
+  resolveLockedOutlet,
+  getScopedRegionalOutletNames
 } from '../constants';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
@@ -75,15 +77,20 @@ export const RegionalQARecapTable: React.FC<Props> = ({
     return 'Q4';
   });
 
-  const [activeAreaFilter, setActiveAreaFilter] = useState<string>(selectedArea || 'ALL');
+  const effectiveLockedOutlet = resolveLockedOutlet(allOutletsData, selectedOutlet);
+  const [activeAreaFilter, setActiveAreaFilter] = useState<string>(effectiveLockedOutlet ? 'ALL' : (selectedArea || 'ALL'));
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeDivView, setActiveDivView] = useState<'ALL' | 'BAR' | 'KITCHEN' | 'SERVICE'>('ALL');
   const [selectedOutletForAuditModal, setSelectedOutletForAuditModal] = useState<OutletQuarterlyQARow | null>(null);
 
   // Sync if props change
   React.useEffect(() => {
+    if (effectiveLockedOutlet) {
+      setActiveAreaFilter('ALL');
+      return;
+    }
     if (selectedArea) setActiveAreaFilter(selectedArea);
-  }, [selectedArea]);
+  }, [selectedArea, effectiveLockedOutlet]);
 
   // Determine the 3 month indices
   const quarterMonthIndices = useMemo(() => {
@@ -109,17 +116,18 @@ export const RegionalQARecapTable: React.FC<Props> = ({
 
   // Target outlets list
   const targetOutlets = useMemo(() => {
-    const activeNames = getActiveOutletNames();
+    const activeNames = getScopedRegionalOutletNames(allOutletsData, effectiveLockedOutlet, selectedOutlet);
     const activeAreas = getActiveRegionalAreas(activeNames);
     let list = [...activeNames];
-    if (selectedOutlet && selectedOutlet !== 'ALL') {
-      const canonSelected = normalizeOutletKey(selectedOutlet);
+    const target = effectiveLockedOutlet || selectedOutlet;
+    if (target && target !== 'ALL') {
+      const canonSelected = normalizeOutletKey(target);
       list = list.filter(o => normalizeOutletKey(o) === canonSelected);
     } else if (activeAreaFilter !== 'ALL' && activeAreas[activeAreaFilter]) {
       list = activeAreas[activeAreaFilter];
     }
     return list;
-  }, [selectedOutlet, activeAreaFilter]);
+  }, [allOutletsData, effectiveLockedOutlet, selectedOutlet, activeAreaFilter]);
 
   // Compute QA data for every outlet
   const outletQARecords = useMemo<OutletQuarterlyQARow[]>(() => {
@@ -507,21 +515,23 @@ export const RegionalQARecapTable: React.FC<Props> = ({
             </select>
           </div>
 
-          <div>
-            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">
-              Filter Area:
-            </label>
-            <select
-              value={activeAreaFilter}
-              onChange={e => setActiveAreaFilter(e.target.value)}
-              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 outline-none focus:border-amber-500"
-            >
-              <option value="ALL">🌐 SEMUA AREA</option>
-              <option value="JAKARTA">📍 JAKARTA</option>
-              <option value="TANGGERANG">📍 TANGGERANG</option>
-              <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
-            </select>
-          </div>
+          {!effectiveLockedOutlet && (
+            <div>
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">
+                Filter Area:
+              </label>
+              <select
+                value={activeAreaFilter}
+                onChange={e => setActiveAreaFilter(e.target.value)}
+                className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 outline-none focus:border-amber-500"
+              >
+                <option value="ALL">🌐 SEMUA AREA</option>
+                <option value="JAKARTA">📍 JAKARTA</option>
+                <option value="TANGGERANG">📍 TANGGERANG</option>
+                <option value="BEKASI & CIBUBUR">📍 BEKASI & CIBUBUR</option>
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">

@@ -4,6 +4,7 @@ import {
   setDoc, 
   updateDoc,
   getDocs,
+  onSnapshot,
   Timestamp,
   collection,
   addDoc,
@@ -16,7 +17,7 @@ import {
 import { auth, db } from "../firebase";
 import { safeStorage, safeSessionStorage } from "../lib/safeStorage";
 
-import { Notification, Outlet } from "../types";
+import { Notification, Outlet, Presence } from "../types";
 import { OUTLETS, normalizeOutletKey } from "../constants";
 
 export enum OperationType {
@@ -1182,7 +1183,21 @@ export function startAllOutletsListener(onUpdate: (data: Record<string, any>) =>
   };
 
   pollServerSync();
-  const pollInterval = setInterval(pollServerSync, 20000);
+  const pollInterval = setInterval(pollServerSync, 30000);
+
+  let eventSource: EventSource | null = null;
+  if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+    try {
+      eventSource = new EventSource('/api/sync/stream');
+      eventSource.addEventListener('outlet_submitted', () => {
+        if (!isSubscribed) return;
+        lastKnownEtag = '';
+        pollServerSync();
+      });
+    } catch {
+      // Fallback to polling if SSE unavailable
+    }
+  }
 
   const handleVisibilityChange = () => {
     if (document.visibilityState === 'visible' && isSubscribed && (Date.now() - lastPollTime >= 5000)) {
@@ -1196,6 +1211,12 @@ export function startAllOutletsListener(onUpdate: (data: Record<string, any>) =>
   const cleanup = () => {
     isSubscribed = false;
     clearInterval(pollInterval);
+    if (eventSource) {
+      try {
+        eventSource.close();
+      } catch {}
+      eventSource = null;
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
@@ -1287,3 +1308,331 @@ export function resetQuotaExceeded() {
 export function isQuotaExceeded(): boolean {
   return !checkQuota();
 }
+
+// ============================================================================
+// ONLINE USER PRESENCE (Firestore onSnapshot + Single-Email & Single-Outlet Lock)
+// ============================================================================
+const PRESENCE_COLLECTION = "presence";
+const PRESENCE_FIRESTORE_ACTIVE_TTL_MS = 90 * 1000;
+const CLOSED_TABS_STORAGE_KEY = "SH_CLOSED_TABS";
+
+export function getOrCreateTabSessionId(): string {
+  let tabId = safeSessionStorage.getItem('SH_TAB_SESSION_ID');
+  if (!tabId) {
+    tabId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
+    safeSessionStorage.setItem('SH_TAB_SESSION_ID', tabId);
+  }
+  return tabId;
+}
+
+export function markTabClosedLocally(tabId?: string) {
+  if (!tabId) return;
+  try {
+    const raw = safeStorage.getItem(CLOSED_TABS_STORAGE_KEY);
+    const list: { id: string; at: number }[] = raw ? JSON.parse(raw) : [];
+    const now = Date.now();
+    const fresh = list.filter(x => x && x.id !== tabId && (now - x.at) < 5 * 60 * 1000);
+    fresh.push({ id: tabId, at: now });
+    safeStorage.setItem(CLOSED_TABS_STORAGE_KEY, JSON.stringify(fresh.slice(-20)));
+  } catch {}
+}
+
+function isTabClosedLocally(tabId?: string): boolean {
+  if (!tabId) return false;
+  try {
+    const raw = safeStorage.getItem(CLOSED_TABS_STORAGE_KEY);
+    if (!raw) return false;
+    const list: { id: string; at: number }[] = JSON.parse(raw);
+    const now = Date.now();
+    return Array.isArray(list) && list.some(x => x && x.id === tabId && (now - x.at) < 5 * 60 * 1000);
+  } catch {
+    return false;
+  }
+}
+
+function isRealOutletLockTarget(outletName?: string): boolean {
+  const raw = (outletName || '').trim().toUpperCase();
+  return Boolean(raw && raw !== 'ALL' && raw !== 'SEMUA OUTLET' && raw !== 'REGIONAL VIEW' && raw !== 'HALAMAN LOGIN');
+}
+
+function parsePresenceTimestampMs(val: any, lastSeen?: string): number {
+  if (typeof val === 'number') return val;
+  if (val && typeof val.toMillis === 'function') return val.toMillis();
+  if (val && typeof val.seconds === 'number') return val.seconds * 1000;
+  if (lastSeen) {
+    const ms = Date.parse(lastSeen);
+    if (!isNaN(ms)) return ms;
+  }
+  return 0;
+}
+
+function mapPresenceDocToState(docId: string, data: any, now: number): Presence | null {
+  if (!data || typeof data !== 'object') return null;
+  const cleanEmail = (data.email || '').toLowerCase().trim();
+  if (!cleanEmail) return null;
+
+  const tsMs = parsePresenceTimestampMs(data.timestamp, data.lastSeen);
+  const closedLocally = isTabClosedLocally(data.tabSessionId);
+  const explicitlyOffline = data.status === 'OFFLINE' || closedLocally;
+  const isFresh = !explicitlyOffline && tsMs > 0 && (now - tsMs) <= PRESENCE_FIRESTORE_ACTIVE_TTL_MS;
+
+  return {
+    uid: data.uid || docId,
+    email: cleanEmail,
+    outlet: data.outlet || 'SEMUA OUTLET',
+    photoURL: data.photoURL || '',
+    displayName: data.displayName || cleanEmail.split('@')[0],
+    lastSeen: data.lastSeen || new Date(tsMs || now).toISOString(),
+    lastOfflineAt: data.lastOfflineAt || (isFresh ? undefined : (data.lastSeen || new Date(tsMs || now).toISOString())),
+    status: isFresh ? 'ONLINE' : 'OFFLINE',
+    timestamp: tsMs || now,
+    tabSessionId: data.tabSessionId
+  };
+}
+
+export function startPresenceListener(
+  onUpdate: (online: Presence[], offline: Presence[]) => void
+): () => void {
+  let isSubscribed = true;
+  let latestDocs: Array<{ id: string; data: any }> = [];
+
+  const publish = () => {
+    if (!isSubscribed) return;
+    const now = Date.now();
+    const onlineByEmail = new Map<string, Presence>();
+    const offlineByEmail = new Map<string, Presence>();
+
+    latestDocs.forEach(({ id, data }) => {
+      const mapped = mapPresenceDocToState(id, data, now);
+      if (!mapped) return;
+      const emailKey = mapped.email;
+      if (mapped.status === 'ONLINE') {
+        offlineByEmail.delete(emailKey);
+        const prev = onlineByEmail.get(emailKey);
+        if (!prev || (mapped.timestamp || 0) >= (prev.timestamp || 0)) {
+          onlineByEmail.set(emailKey, mapped);
+        }
+      } else if (!onlineByEmail.has(emailKey)) {
+        const prev = offlineByEmail.get(emailKey);
+        if (!prev || (mapped.timestamp || 0) >= (prev.timestamp || 0)) {
+          offlineByEmail.set(emailKey, mapped);
+        }
+      }
+    });
+
+    const onlineList = Array.from(onlineByEmail.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    const offlineList = Array.from(offlineByEmail.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    onUpdate(onlineList, offlineList);
+  };
+
+  let unsubSnapshot: (() => void) | null = null;
+  if (checkQuota()) {
+    try {
+      const presenceQuery = query(collection(db, PRESENCE_COLLECTION), limit(100));
+      unsubSnapshot = onSnapshot(
+        presenceQuery,
+        (snapshot) => {
+          if (!isSubscribed) return;
+          latestDocs = snapshot.docs.map((d) => ({ id: d.id, data: d.data() }));
+          publish();
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LISTEN, PRESENCE_COLLECTION);
+        }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LISTEN, PRESENCE_COLLECTION);
+    }
+  }
+
+  // Re-evaluate TTL expiration locally every 15s with 0 extra Firestore reads
+  const expiryTimer = setInterval(publish, 15000);
+
+  const cleanup = () => {
+    isSubscribed = false;
+    clearInterval(expiryTimer);
+    if (unsubSnapshot) {
+      try {
+        unsubSnapshot();
+      } catch {}
+      unsubSnapshot = null;
+    }
+  };
+
+  activeListeners.push(cleanup);
+  return () => {
+    cleanup();
+    activeListeners = activeListeners.filter(u => u !== cleanup);
+  };
+}
+
+export async function upsertFirestorePresence(params: {
+  email: string;
+  outlet: string;
+  tabSessionId: string;
+  photoURL?: string;
+  displayName?: string;
+  status?: 'ONLINE' | 'OFFLINE';
+}): Promise<boolean> {
+  if (!checkQuota() || !auth.currentUser) return false;
+  const cleanEmail = (params.email || '').toLowerCase().trim();
+  if (!cleanEmail) return false;
+
+  const currentUid = auth.currentUser.uid;
+  const nowIso = new Date().toISOString();
+  const statusVal = params.status || 'ONLINE';
+  const payload: Record<string, any> = {
+    uid: currentUid,
+    email: cleanEmail.slice(0, 128),
+    outlet: String(params.outlet || 'SEMUA OUTLET').slice(0, 128),
+    lastSeen: nowIso,
+    timestamp: serverTimestamp(),
+    status: statusVal,
+    tabSessionId: params.tabSessionId
+  };
+
+  if (statusVal === 'OFFLINE') {
+    payload.lastOfflineAt = nowIso;
+  }
+  if (params.photoURL) {
+    payload.photoURL = String(params.photoURL).slice(0, 1024);
+  }
+  if (params.displayName) {
+    payload.displayName = String(params.displayName).slice(0, 128);
+  }
+
+  try {
+    await setDoc(doc(db, PRESENCE_COLLECTION, currentUid), payload, { merge: true });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `${PRESENCE_COLLECTION}/${currentUid}`);
+    return false;
+  }
+}
+
+export async function releaseFirestorePresenceOffline(params: {
+  email?: string;
+  outlet?: string;
+  tabSessionId?: string;
+  photoURL?: string;
+  displayName?: string;
+}): Promise<void> {
+  if (!auth.currentUser || !checkQuota()) return;
+  const cleanEmail = (params.email || auth.currentUser.email || '').toLowerCase().trim();
+  if (!cleanEmail) return;
+  await upsertFirestorePresence({
+    email: cleanEmail,
+    outlet: params.outlet || 'SEMUA OUTLET',
+    tabSessionId: params.tabSessionId || getOrCreateTabSessionId(),
+    photoURL: params.photoURL,
+    displayName: params.displayName,
+    status: 'OFFLINE'
+  });
+}
+
+export interface SessionLockResult {
+  allowed: boolean;
+  code?: 'EMAIL_IN_USE' | 'OUTLET_IN_USE' | 'ERROR';
+  message?: string;
+  holder?: { email?: string; displayName?: string; outlet?: string };
+}
+
+export async function checkAndClaimSessionLock(params: {
+  email: string;
+  outlet: string;
+  tabSessionId: string;
+  photoURL?: string;
+  displayName?: string;
+}): Promise<SessionLockResult> {
+  const cleanEmail = (params.email || '').toLowerCase().trim();
+  const canonicalOutlet = isRealOutletLockTarget(params.outlet)
+    ? normalizeOutletKey(params.outlet)
+    : (params.outlet || 'REGIONAL VIEW');
+  const cleanTabId = params.tabSessionId || getOrCreateTabSessionId();
+
+  // 1. Check & Claim on Server API (authoritative cross-browser & same-browser multi-tab lock)
+  let serverAnsweredOk = false;
+  try {
+    const res = await fetch('/api/presence/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid: auth.currentUser?.uid || cleanEmail,
+        email: cleanEmail,
+        outlet: canonicalOutlet,
+        tabSessionId: cleanTabId,
+        photoURL: params.photoURL || '',
+        displayName: params.displayName || cleanEmail.split('@')[0]
+      })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.status === 409) {
+      return {
+        allowed: false,
+        code: json?.code === 'OUTLET_IN_USE' ? 'OUTLET_IN_USE' : 'EMAIL_IN_USE',
+        message: json?.message || 'Akun atau outlet sedang digunakan sesi lain.',
+        holder: json?.holder
+      };
+    }
+    if (res.ok && json?.success) {
+      serverAnsweredOk = true;
+    }
+  } catch {
+    // Fallback to Firestore check if server temporarily unreachable
+  }
+
+  // 2. Check Firestore `presence` collection if quota allows (protects across multi-instance deployments)
+  if (checkQuota()) {
+    try {
+      const now = Date.now();
+      const snap = await getDocs(query(collection(db, PRESENCE_COLLECTION), limit(100)));
+      for (const docSnap of snap.docs) {
+        const raw = docSnap.data();
+        const entry = mapPresenceDocToState(docSnap.id, raw, now);
+        if (!entry || entry.status !== 'ONLINE') continue;
+        // Same tab session may always reclaim its own lock (e.g. page refresh)
+        if (entry.tabSessionId && entry.tabSessionId === cleanTabId) continue;
+        // Note: if server explicitly confirmed no conflict for a same-email/uid closed tab, skip false block from stale doc of same uid when closed locally
+        if (serverAnsweredOk && isTabClosedLocally(entry.tabSessionId)) continue;
+
+        if (entry.email === cleanEmail) {
+          return {
+            allowed: false,
+            code: 'EMAIL_IN_USE',
+            message: `Email ${cleanEmail} sedang aktif digunakan pada sesi lain (${entry.outlet || 'Aplikasi'}). Satu email hanya boleh login 1x secara bersamaan.`,
+            holder: { email: entry.email, displayName: entry.displayName, outlet: entry.outlet }
+          };
+        }
+
+        if (isRealOutletLockTarget(canonicalOutlet)) {
+          const entryOutlet = normalizeOutletKey(entry.outlet);
+          if (entryOutlet && entryOutlet === canonicalOutlet) {
+            return {
+              allowed: false,
+              code: 'OUTLET_IN_USE',
+              message: `Outlet ${canonicalOutlet} sedang dibuka oleh ${entry.displayName || entry.email}. Satu outlet hanya dapat dibuka 1 user dalam satu waktu.`,
+              holder: { email: entry.email, displayName: entry.displayName, outlet: entry.outlet }
+            };
+          }
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, PRESENCE_COLLECTION);
+    }
+  }
+
+  // 3. Publish ONLINE presence to Firestore immediately so all other clients' onSnapshot listeners see it
+  if (auth.currentUser && checkQuota()) {
+    await upsertFirestorePresence({
+      email: cleanEmail,
+      outlet: canonicalOutlet,
+      tabSessionId: cleanTabId,
+      photoURL: params.photoURL,
+      displayName: params.displayName,
+      status: 'ONLINE'
+    });
+  }
+
+  return { allowed: true };
+}
+
