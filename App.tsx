@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { ModuleType, AppState, User, SyncStatus, Outlet, Notification, LeaveRecord, CustomSupplier, Presence, PresenceEvent } from './types';
-import { INITIAL_STATE, ROLES_BY_DIVISION, DIVISIONS, OUTLETS, getActiveOutletNames, getStoredCustomSuppliers, normalizeOutletKey, findOutletData } from './constants';
-import { fetchUserData, saveOutletData, startNotificationListener, isQuotaExceeded, resetQuotaExceeded, fetchAllOutletsData, startAllOutletsListener, testConnection, getSystemConfigShared, startPresenceListener, checkAndClaimSessionLock, upsertFirestorePresence, releaseFirestorePresenceOffline, getOrCreateTabSessionId, markTabClosedLocally } from './services/cloudService';
+import { INITIAL_STATE, ROLES_BY_DIVISION, DIVISIONS, OUTLETS, getActiveOutletNames, getStoredCustomSuppliers, saveActiveOutletConfigs, saveStoredStrategyCatalog, saveStoredCustomSuppliers, normalizeOutletKey, findOutletData } from './constants';
+import { fetchUserData, saveOutletData, startNotificationListener, isQuotaExceeded, resetQuotaExceeded, fetchAllOutletsData, startAllOutletsListener, testConnection, getSystemConfigShared, subscribeSystemConfigUpdates, unpackOutletDocument, OutletSubmitEvent, startPresenceListener, checkAndClaimSessionLock, upsertFirestorePresence, releaseFirestorePresenceOffline, getOrCreateTabSessionId, markTabClosedLocally } from './services/cloudService';
 import { safeStorage, safeSessionStorage, safeClipboard, safeWindow } from './lib/safeStorage';
 import { toLocalDateStr } from './lib/dateUtils';
 import { calculateLeaveEntitlement } from './lib/staffUtils';
@@ -282,16 +282,26 @@ const App: React.FC = () => {
   const isHydrated = useRef(false);
   const isPrioritySync = useRef(false);
   const maxDailyInputLimitRef = useRef<number>(2500);
-  const flushPendingSyncRef = useRef<(() => Promise<boolean>) | null>(null);
+  const flushPendingSyncRef = useRef<((featureName?: string) => Promise<boolean>) | null>(null);
+  const inFlightSubmitRef = useRef<Promise<boolean> | null>(null);
   const hasUnsavedChangesRef = useRef<boolean>(false);
   const isLoggingOutRef = useRef(false);
   const inFlightLoginRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
   const activeSessionKeyRef = useRef<string | null>(null);
   const anonymousAuthDisabledRef = useRef<boolean>(false);
+  const lastBroadcastToastRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  const userRef = useRef(user);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
   const globalDataRef = useRef(globalData);
   useEffect(() => {
     globalDataRef.current = globalData;
   }, [globalData]);
+  const outletMonthlyDataRef = useRef<Record<string, any>>(outletMonthlyData);
+  useEffect(() => {
+    outletMonthlyDataRef.current = outletMonthlyData;
+  }, [outletMonthlyData]);
 
   const resetOutletSessionState = useCallback(() => {
     if (syncTimeout.current) {
@@ -305,38 +315,69 @@ const App: React.FC = () => {
     lastSyncedOutlet.current = {};
     const freshGlobal = createFreshGlobalData();
     globalDataRef.current = freshGlobal;
+    outletMonthlyDataRef.current = {};
     setGlobalDataState(freshGlobal);
     setOutletMonthlyDataState({});
   }, []);
 
-  // Synchronize dynamic settings (like Batas Maksimal Input Harian) across users via cached Server Config API (fallback to 1-time Firestore getDoc only if needed)
+  // Synchronize dynamic system_config (Outlets, Promos, Strategi, Suppliers, Limits) in real-time across all connected users
   useEffect(() => {
-    if (!user.isLoggedIn || !user.email) return;
+    if (!user.isLoggedIn && !isPublicView) return;
 
     let isMounted = true;
     try {
       const saved = safeStorage.getItem('MAX_DAILY_INPUT_LIMIT');
       if (saved) maxDailyInputLimitRef.current = parseInt(saved, 10);
-    } catch (e) {
-      // Ignore
-    }
+    } catch {}
+
+    const applySystemConfig = (cfg: any) => {
+      if (!cfg || !isMounted) return;
+      if (cfg.maxDailyInputs !== undefined) {
+        maxDailyInputLimitRef.current = cfg.maxDailyInputs;
+        safeStorage.setItem('MAX_DAILY_INPUT_LIMIT', cfg.maxDailyInputs.toString());
+      }
+      if (Array.isArray(cfg.outlets) && cfg.outlets.length > 0) {
+        saveActiveOutletConfigs(cfg.outlets);
+      }
+      if (cfg.promoSettings) {
+        try {
+          safeStorage.setItem('APP_PROMO_SETTINGS', JSON.stringify(cfg.promoSettings));
+          window.dispatchEvent(new CustomEvent('appPromoSettingsChanged', { detail: cfg.promoSettings }));
+        } catch {}
+      }
+      if (Array.isArray(cfg.strategyCatalog) && cfg.strategyCatalog.length > 0) {
+        saveStoredStrategyCatalog(cfg.strategyCatalog);
+      }
+      if (Array.isArray(cfg.customSuppliers) && cfg.customSuppliers.length > 0) {
+        saveStoredCustomSuppliers(cfg.customSuppliers);
+        setGlobalDataState(prev => ({
+          ...prev,
+          customSuppliers: cfg.customSuppliers
+        }));
+      }
+      if (Array.isArray(cfg.deactivatedSuppliers)) {
+        try {
+          safeStorage.setItem('APP_DEACTIVATED_SUPPLIERS', JSON.stringify(cfg.deactivatedSuppliers));
+          window.dispatchEvent(new CustomEvent('appDeactivatedSuppliersChanged', { detail: cfg.deactivatedSuppliers }));
+        } catch {}
+      }
+    };
+
+    const unsubConfig = subscribeSystemConfigUpdates((cfg) => {
+      applySystemConfig(cfg);
+    });
 
     getSystemConfigShared().then((cfg) => {
       if (!isMounted) return;
-      if (cfg?.maxDailyInputs !== undefined) {
-        maxDailyInputLimitRef.current = cfg.maxDailyInputs;
-        safeStorage.setItem('MAX_DAILY_INPUT_LIMIT', cfg.maxDailyInputs.toString());
+      if (cfg && (cfg.maxDailyInputs !== undefined || cfg.outlets)) {
+        applySystemConfig(cfg);
         return;
       }
       if (auth.currentUser && !isQuotaExceeded()) {
         const configRef = doc(db, 'system_data', 'system_config');
         getDoc(configRef).then((snapshot) => {
           if (isMounted && snapshot.exists()) {
-            const data = snapshot.data();
-            if (data.maxDailyInputs !== undefined) {
-              maxDailyInputLimitRef.current = data.maxDailyInputs;
-              safeStorage.setItem('MAX_DAILY_INPUT_LIMIT', data.maxDailyInputs.toString());
-            }
+            applySystemConfig(snapshot.data());
           }
         }).catch((error) => {
           console.warn("[App] Could not fetch system config:", error);
@@ -346,8 +387,9 @@ const App: React.FC = () => {
 
     return () => {
       isMounted = false;
+      unsubConfig();
     };
-  }, [user.isLoggedIn, user.email]);
+  }, [user.isLoggedIn, user.email, isPublicView]);
 
   const [filters, setFilters] = useState(() => {
     const defaultFilters = {
@@ -1195,7 +1237,7 @@ const App: React.FC = () => {
             ...next
           }
         };
-        if (next.manpowerData && typeof next.manpowerData === 'object') {
+            if (next.manpowerData && typeof next.manpowerData === 'object') {
           for (let m = 0; m < 12; m++) {
             const k = m.toString();
             nextMonths[k] = {
@@ -1208,6 +1250,7 @@ const App: React.FC = () => {
             };
           }
         }
+        outletMonthlyDataRef.current = nextMonths;
         return nextMonths;
       });
     } catch (e) {
@@ -1218,6 +1261,7 @@ const App: React.FC = () => {
   const setOutletMonthlyData = useCallback((updater: any) => {
     setOutletMonthlyDataState(prev => {
       const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      outletMonthlyDataRef.current = next;
       return next;
     });
   }, []);
@@ -1321,9 +1365,9 @@ const App: React.FC = () => {
           } catch (e) {}
         }
 
-        // 2. Fetch user data with 3.5s timeout safety to prevent infinite spinner
+        // 2. Fetch online user data (Server API + 1-time Firestore getDoc, zero onSnapshot) with 3.5s timeout safety
         let cloudData: any = await Promise.race([
-          fetchUserData(cleanEmail, outletKey),
+          fetchUserData(cleanEmail, outletKey, { forceCloud: true }),
           new Promise<any>((resolve) => {
             setTimeout(() => {
               console.warn('[handleLogin] fetchUserData timeout, proceeding with local fallback');
@@ -1344,7 +1388,7 @@ const App: React.FC = () => {
           const pendingOutletStr = safeStorage.getItem(`PENDING_SYNC_OUTLET_${cleanEmail}_${outletKey}`);
 
           if (pendingGlobalStr || pendingOutletStr) {
-            console.info("[Offline Recovery] Merging pending local data that failed to sync previously.");
+            console.info("[Offline Recovery] Merging pending local draft data that was not submitted yet.");
             if (!cloudData) {
               cloudData = {};
             }
@@ -1361,21 +1405,21 @@ const App: React.FC = () => {
                   cloudData[mKey] = parsedOutlet[mKey];
                 });
               }
-              showToast("Data tersimpan Anda telah berhasil disinkronkan ke Firebase.", "info");
+              showToast("Draft lokal Anda dipulihkan. Klik Submit untuk menyinkronkan ke server.", "info");
             } catch (e) {
               console.error('[Offline Recovery] Error parsing pending sync data:', e);
             }
           }
         }
 
-        // If cloudData is empty/null, restore immediately from local backup to prevent data loss on refresh
-        if (!cloudData && localBackupData) {
+        // Only restore BARN_LOCAL_BACKUP if online cloudData is empty OR there are uncommitted pending edits
+        const hasCloudData = Boolean(cloudData && Object.keys(cloudData).length > 0);
+        if (!hasCloudData && localBackupData) {
           cloudData = {
             ...(localBackupData.outletMonthlyData || {}),
             ...(localBackupData.globalData || {})
           };
-        } else if (cloudData && localBackupData) {
-          // Merge cloud data with recent uncommitted local inputs so nothing is lost
+        } else if (hasCloudData && localBackupData && hasPending) {
           const backupMonthly = localBackupData.outletMonthlyData || {};
           const backupGlobal = localBackupData.globalData || {};
           cloudData = {
@@ -1535,25 +1579,28 @@ const App: React.FC = () => {
       .catch(() => {});
   }, [filters.month]);
 
-  const forceSync = useCallback(async (): Promise<boolean> => {
-    if (!user.isLoggedIn || !user.selectedOutlet || isQuotaExceeded()) return false;
+  const forceSync = useCallback(async (featureName?: string): Promise<boolean> => {
+    if (!user.isLoggedIn || !user.selectedOutlet) return false;
     const canonicalOutlet = normalizeOutletKey(user.selectedOutlet);
     if (!canonicalOutlet) return false;
-    
+
     setSyncStatus('syncing');
-    
+
+    const latestGlobal = globalDataRef.current || globalData;
+    const latestMonthly = outletMonthlyDataRef.current || outletMonthlyData;
+
     const globalToSync = {
-      staffList: globalData.staffList,
-      leaveRecords: globalData.leaveRecords,
-      dailyOvertime: globalData.dailyOvertime,
-      weeklyOvertime: globalData.weeklyOvertime,
-      dailyAttendance: globalData.dailyAttendance,
-      dailyExternalAudit: globalData.dailyExternalAudit,
-      dailyCPA: globalData.dailyCPA,
-      dailyGSI: (globalData as any).dailyGSI || {},
-      guestComplaints: globalData.guestComplaints,
-      affiliateHistory: globalData.affiliateHistory,
-      manpowerData: globalData.manpowerData || {}
+      staffList: latestGlobal.staffList,
+      leaveRecords: latestGlobal.leaveRecords,
+      dailyOvertime: latestGlobal.dailyOvertime,
+      weeklyOvertime: latestGlobal.weeklyOvertime,
+      dailyAttendance: latestGlobal.dailyAttendance,
+      dailyExternalAudit: latestGlobal.dailyExternalAudit,
+      dailyCPA: latestGlobal.dailyCPA,
+      dailyGSI: (latestGlobal as any).dailyGSI || {},
+      guestComplaints: latestGlobal.guestComplaints,
+      affiliateHistory: latestGlobal.affiliateHistory,
+      manpowerData: latestGlobal.manpowerData || {}
     };
 
     const oldOutletData: Record<string, any> = {};
@@ -1566,16 +1613,18 @@ const App: React.FC = () => {
         }
       }
     });
-    
-    const oSuccess = await saveOutletData(user.email, canonicalOutlet, outletMonthlyData, oldOutletData, globalToSync, true);
-    
+
+    const oSuccess = await saveOutletData(user.email, canonicalOutlet, latestMonthly, oldOutletData, globalToSync, true, featureName);
+
     if (oSuccess) {
+      flushPendingSyncRef.current = null;
+      isPrioritySync.current = false;
       const globalFields = ['staffList', 'leaveRecords', 'dailyOvertime', 'weeklyOvertime', 'dailyAttendance', 'dailyExternalAudit', 'dailyCPA', 'dailyGSI', 'guestComplaints', 'affiliateHistory', 'manpowerData'];
       globalFields.forEach(field => {
-        lastSyncedGlobal.current[field] = JSON.stringify((globalData as any)[field]);
+        lastSyncedGlobal.current[field] = JSON.stringify((latestGlobal as any)[field]);
       });
-      Object.keys(outletMonthlyData).forEach(monthKey => {
-        lastSyncedOutlet.current[monthKey] = JSON.stringify(outletMonthlyData[monthKey]);
+      Object.keys(latestMonthly).forEach(monthKey => {
+        lastSyncedOutlet.current[monthKey] = JSON.stringify(latestMonthly[monthKey]);
       });
       hasUnsavedChangesRef.current = false;
       persistSyncedHashes();
@@ -1587,9 +1636,9 @@ const App: React.FC = () => {
         safeStorage.setItem(`HAS_PENDING_SYNC_${cleanEmail}_${canonicalOutlet}`, 'false');
       } catch {}
 
-      publishSubmittedOutletToRegional(canonicalOutlet, user.email, outletMonthlyData, globalToSync);
+      publishSubmittedOutletToRegional(canonicalOutlet, user.email, latestMonthly, globalToSync);
       setSyncStatus('online');
-      showToast("Data berhasil disubmit & disinkronkan ke laporan regional.", "success");
+      showToast("Data berhasil disubmit & disinkronkan ke semua pengguna secara real-time.", "success");
       return true;
     } else {
       setSyncStatus('error');
@@ -1598,23 +1647,105 @@ const App: React.FC = () => {
     }
   }, [globalData, outletMonthlyData, user.email, user.isLoggedIn, user.selectedOutlet, showToast, persistSyncedHashes, publishSubmittedOutletToRegional]);
 
+  const handleRefreshOnlineData = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const canonicalOutlet = normalizeOutletKey(user.selectedOutlet);
+      if (user.isLoggedIn && user.email && canonicalOutlet && canonicalOutlet !== 'ALL' && canonicalOutlet !== 'SEMUA OUTLET') {
+        if (hasUnsavedChangesRef.current) {
+          showToast("Anda memiliki draft lokal yang belum disubmit. Klik Submit terlebih dahulu agar tidak tertimpa.", "info");
+        } else {
+          const freshUserData = await fetchUserData(user.email, canonicalOutlet, { forceCloud: true });
+          if (freshUserData && Object.keys(freshUserData).length > 0) {
+            const cleaned = cleanOutletDataOfDefaultLogistics(freshUserData);
+            const {
+              staffList,
+              leaveRecords,
+              dailyOvertime,
+              weeklyOvertime,
+              dailyAttendance,
+              dailyExternalAudit,
+              dailyCPA,
+              dailyGSI,
+              guestComplaints,
+              affiliateHistory,
+              manpowerData,
+              customSuppliers,
+              ...rest
+            } = cleaned;
+
+            const hydratedGlobal: any = {
+              outlet: canonicalOutlet,
+              staffList: Array.isArray(staffList) ? staffList : INITIAL_STATE.staffList,
+              leaveRecords: Array.isArray(leaveRecords) ? leaveRecords : INITIAL_STATE.leaveRecords,
+              dailyOvertime: dailyOvertime || INITIAL_STATE.dailyOvertime,
+              weeklyOvertime: weeklyOvertime || (INITIAL_STATE as any).weeklyOvertime || {},
+              dailyAttendance: dailyAttendance || INITIAL_STATE.dailyAttendance,
+              dailyExternalAudit: dailyExternalAudit || {},
+              dailyCPA: dailyCPA || {},
+              dailyGSI: dailyGSI || INITIAL_STATE.dailyGSI || {},
+              guestComplaints: Array.isArray(guestComplaints) ? guestComplaints : [],
+              affiliateHistory: Array.isArray(affiliateHistory) ? affiliateHistory : [],
+              manpowerData: manpowerData || {},
+              customSuppliers: Array.isArray(customSuppliers) ? customSuppliers : getStoredCustomSuppliers()
+            };
+
+            globalDataRef.current = hydratedGlobal;
+            setGlobalDataState(hydratedGlobal);
+            setOutletMonthlyData(rest || {});
+
+            const globalFieldsList = ['staffList', 'leaveRecords', 'dailyOvertime', 'weeklyOvertime', 'dailyAttendance', 'dailyExternalAudit', 'dailyCPA', 'dailyGSI', 'guestComplaints', 'affiliateHistory', 'manpowerData'];
+            const nextGlobalHashes: Record<string, string> = {};
+            globalFieldsList.forEach(field => {
+              nextGlobalHashes[field] = JSON.stringify((hydratedGlobal as any)[field] ?? {});
+            });
+            lastSyncedGlobal.current = nextGlobalHashes;
+
+            const nextOutletHashes: Record<string, string> = {};
+            Object.keys(rest || {}).forEach(monthKey => {
+              nextOutletHashes[monthKey] = JSON.stringify(rest[monthKey]);
+            });
+            lastSyncedOutlet.current = nextOutletHashes;
+          }
+        }
+      }
+
+      const freshRegional = await fetchAllOutletsData({ forceCloud: true });
+      if (freshRegional && Object.keys(freshRegional).length > 0) {
+        setAllOutletsData(freshRegional);
+      }
+      setSyncStatus('online');
+      showToast("Data online berhasil diperbarui tanpa onSnapshot.", "success");
+    } catch (err) {
+      console.warn('[App] Refresh online notice:', err);
+      setSyncStatus('error');
+      showToast("Gagal menyegarkan data online. Periksa koneksi internet Anda.", "error");
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [user.isLoggedIn, user.email, user.selectedOutlet, setOutletMonthlyData, showToast]);
+
   // Explicit Submit & Sync trigger from any outlet feature (<FeatureSubmitSyncButton>)
   useEffect(() => {
     const handleSubmitSyncFeature = async (e: any) => {
       const featureName = e?.detail?.featureName || 'Fitur';
       const onComplete = e?.detail?.onComplete as ((ok: boolean) => void) | undefined;
       isPrioritySync.current = true;
+      // Allow any synchronous onUpdate() called immediately before this event to commit into React state/refs
+      await new Promise(resolve => setTimeout(resolve, 60));
       let ok = false;
-      if (flushPendingSyncRef.current) {
-        ok = await flushPendingSyncRef.current();
+      if (inFlightSubmitRef.current) {
+        ok = await inFlightSubmitRef.current;
+      } else if (flushPendingSyncRef.current) {
+        ok = await flushPendingSyncRef.current(featureName);
       } else {
-        ok = await forceSync();
+        ok = await forceSync(featureName);
       }
       if (onComplete) {
         onComplete(ok);
       }
       if (ok) {
-        showToast(`Data ${featureName} berhasil disubmit & diperbarui secara real-time di laporan Regional!`, 'success');
+        showToast(`Data ${featureName} berhasil disubmit & diperbarui secara real-time untuk semua pengguna!`, 'success');
       } else {
         showToast(`Gagal submit data ${featureName}. Silakan coba lagi.`, 'error');
       }
@@ -1681,70 +1812,77 @@ const App: React.FC = () => {
       console.error('[Draft Backup] Local save error:', e);
     }
 
-    const performSubmitSync = async (): Promise<boolean> => {
-      if (quotaExceededState) {
-        setSyncStatus('error');
-        return false;
+    const performSubmitSync = async (featureName?: string): Promise<boolean> => {
+      if (inFlightSubmitRef.current) {
+        return inFlightSubmitRef.current;
       }
       if (isLoggingOutRef.current || activeSessionKeyRef.current !== sessionKey || !isHydrated.current) {
         return false;
       }
 
-      setSyncStatus('syncing');
-      const oldOutletData: Record<string, any> = {};
-      Object.keys(changedMonths).forEach(monthKey => {
-        if (lastSyncedOutlet.current[monthKey]) {
-          try {
-            oldOutletData[monthKey] = JSON.parse(lastSyncedOutlet.current[monthKey]);
-          } catch (e) {
-            oldOutletData[monthKey] = undefined;
+      const submitPromise = (async (): Promise<boolean> => {
+        setSyncStatus('syncing');
+        const oldOutletData: Record<string, any> = {};
+        Object.keys(changedMonths).forEach(monthKey => {
+          if (lastSyncedOutlet.current[monthKey]) {
+            try {
+              oldOutletData[monthKey] = JSON.parse(lastSyncedOutlet.current[monthKey]);
+            } catch (e) {
+              oldOutletData[monthKey] = undefined;
+            }
           }
+        });
+
+        isPrioritySync.current = false;
+        const oSuccess = await saveOutletData(
+          sessionEmail,
+          sessionOutlet,
+          changedMonths,
+          oldOutletData,
+          globalChanged ? changedGlobalFields : undefined,
+          true,
+          featureName
+        );
+
+        if (activeSessionKeyRef.current !== sessionKey || isLoggingOutRef.current) {
+          return oSuccess;
         }
+
+        if (oSuccess) {
+          flushPendingSyncRef.current = null;
+          hasUnsavedChangesRef.current = false;
+          if (globalChanged) {
+            Object.keys(changedGlobalFields).forEach(field => {
+              lastSyncedGlobal.current[field] = JSON.stringify(changedGlobalFields[field]);
+            });
+          }
+          if (outletChanged) {
+            Object.keys(changedMonths).forEach(monthKey => {
+              lastSyncedOutlet.current[monthKey] = JSON.stringify(changedMonths[monthKey]);
+            });
+          }
+          setSyncStatus('online');
+          persistSyncedHashes();
+
+          try {
+            safeStorage.removeItem(`PENDING_SYNC_GLOBAL_${sessionEmail}_${sessionOutlet}`);
+            safeStorage.removeItem(`PENDING_SYNC_OUTLET_${sessionEmail}_${sessionOutlet}`);
+            safeStorage.setItem(`HAS_PENDING_SYNC_${sessionEmail}_${sessionOutlet}`, 'false');
+          } catch (e) {}
+
+          // Update Regional state immediately after Submit succeeds
+          publishSubmittedOutletToRegional(sessionOutlet, sessionEmail, changedMonths, changedGlobalFields);
+          return true;
+        } else {
+          setSyncStatus('error');
+          return false;
+        }
+      })().finally(() => {
+        inFlightSubmitRef.current = null;
       });
 
-      isPrioritySync.current = false;
-      const oSuccess = await saveOutletData(
-        sessionEmail,
-        sessionOutlet,
-        changedMonths,
-        oldOutletData,
-        globalChanged ? changedGlobalFields : undefined,
-        true
-      );
-
-      if (activeSessionKeyRef.current !== sessionKey || isLoggingOutRef.current) {
-        return oSuccess;
-      }
-
-      if (oSuccess) {
-        flushPendingSyncRef.current = null;
-        hasUnsavedChangesRef.current = false;
-        if (globalChanged) {
-          Object.keys(changedGlobalFields).forEach(field => {
-            lastSyncedGlobal.current[field] = JSON.stringify(changedGlobalFields[field]);
-          });
-        }
-        if (outletChanged) {
-          Object.keys(changedMonths).forEach(monthKey => {
-            lastSyncedOutlet.current[monthKey] = JSON.stringify(changedMonths[monthKey]);
-          });
-        }
-        setSyncStatus('online');
-        persistSyncedHashes();
-
-        try {
-          safeStorage.removeItem(`PENDING_SYNC_GLOBAL_${sessionEmail}_${sessionOutlet}`);
-          safeStorage.removeItem(`PENDING_SYNC_OUTLET_${sessionEmail}_${sessionOutlet}`);
-          safeStorage.setItem(`HAS_PENDING_SYNC_${sessionEmail}_${sessionOutlet}`, 'false');
-        } catch (e) {}
-
-        // Update Regional state immediately after Submit succeeds
-        publishSubmittedOutletToRegional(sessionOutlet, sessionEmail, changedMonths, changedGlobalFields);
-        return true;
-      } else {
-        setSyncStatus('error');
-        return false;
-      }
+      inFlightSubmitRef.current = submitPromise;
+      return submitPromise;
     };
 
     flushPendingSyncRef.current = performSubmitSync;
@@ -1754,7 +1892,7 @@ const App: React.FC = () => {
       isPrioritySync.current = false;
       performSubmitSync();
     }
-  }, [globalData, outletMonthlyData, user.email, user.isLoggedIn, user.selectedOutlet, syncTrigger, persistSyncedHashes, quotaExceededState, publishSubmittedOutletToRegional]);
+  }, [globalData, outletMonthlyData, user.email, user.isLoggedIn, user.selectedOutlet, syncTrigger, persistSyncedHashes, publishSubmittedOutletToRegional]);
 
   // Warn user before leaving page if there are unsubmitted edits (never auto-submit drafts silently)
   useEffect(() => {
@@ -1774,10 +1912,10 @@ const App: React.FC = () => {
 
   // Lightweight connection & quota check (zero redundant Firestore reads to save quota)
   useEffect(() => {
-    if (!user.isLoggedIn) return;
-    
+    if (!user.isLoggedIn && !isPublicView) return;
+
     const handleOnline = () => {
-      setSyncStatus('online');
+      setSyncStatus(prev => (prev === 'syncing' ? prev : 'online'));
       setQuotaExceededState(isQuotaExceeded());
     };
     const handleOffline = () => {
@@ -1795,22 +1933,24 @@ const App: React.FC = () => {
       try {
         const res = await fetch('/api/health');
         if (res.ok) {
-          setSyncStatus('online');
+          setSyncStatus(prev => (prev === 'syncing' ? prev : 'online'));
+        } else {
+          setSyncStatus(prev => (prev === 'syncing' ? prev : 'error'));
         }
       } catch {
-        // Network or server unreachable
+        setSyncStatus(prev => (prev === 'syncing' ? prev : (typeof window !== 'undefined' && !window.navigator.onLine ? 'offline' : 'error')));
       }
     };
 
     const interval = setInterval(checkServerHealth, 60000);
     checkServerHealth();
-    
+
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       clearInterval(interval);
     };
-  }, [user.isLoggedIn]);
+  }, [user.isLoggedIn, isPublicView]);
 
   // Refresh submitted Regional reports from Server API when tab becomes visible (without auto-submitting local drafts)
   useEffect(() => {
@@ -2305,17 +2445,103 @@ const App: React.FC = () => {
         }
       });
 
-    const unsubscribe = startAllOutletsListener((results) => {
-      if (!isMounted) return;
-      setAllOutletsData(results || {});
-      setIsAllOutletsLoading(false);
-      setSyncStatus('online');
-    });
+    const unsubscribe = startAllOutletsListener(
+      (results) => {
+        if (!isMounted) return;
+        setAllOutletsData(results || {});
+        setIsAllOutletsLoading(false);
+        setSyncStatus('online');
+      },
+      (ev: OutletSubmitEvent) => {
+        if (!isMounted || !ev?.outletId) return;
+        const myTabId = getOrCreateTabSessionId();
+        const isFromOtherTab = !ev.sourceTabId || ev.sourceTabId !== myTabId;
+        if (!isFromOtherTab) return;
+
+        const submittedCanonOutlet = normalizeOutletKey(ev.outletId);
+        const activeUser = userRef.current;
+        const activeCanonOutlet = normalizeOutletKey(activeUser.selectedOutlet);
+        const toastKey = `${submittedCanonOutlet}::${ev.updatedAt || ''}`;
+        const now = Date.now();
+        const isDuplicateToast =
+          lastBroadcastToastRef.current.key === toastKey &&
+          now - lastBroadcastToastRef.current.at < 2000;
+
+        if (activeUser.isLoggedIn && activeCanonOutlet && activeCanonOutlet === submittedCanonOutlet && ev.outletData) {
+          if (!hasUnsavedChangesRef.current) {
+            try {
+              const unpacked = cleanOutletDataOfDefaultLogistics(unpackOutletDocument(ev.outletData));
+              const {
+                staffList,
+                leaveRecords,
+                dailyOvertime,
+                weeklyOvertime,
+                dailyAttendance,
+                dailyExternalAudit,
+                dailyCPA,
+                dailyGSI,
+                guestComplaints,
+                affiliateHistory,
+                manpowerData,
+                customSuppliers,
+                ...rest
+              } = unpacked;
+
+              const hydratedGlobal: any = {
+                outlet: submittedCanonOutlet,
+                staffList: Array.isArray(staffList) ? staffList : INITIAL_STATE.staffList,
+                leaveRecords: Array.isArray(leaveRecords) ? leaveRecords : INITIAL_STATE.leaveRecords,
+                dailyOvertime: dailyOvertime || INITIAL_STATE.dailyOvertime,
+                weeklyOvertime: weeklyOvertime || (INITIAL_STATE as any).weeklyOvertime || {},
+                dailyAttendance: dailyAttendance || INITIAL_STATE.dailyAttendance,
+                dailyExternalAudit: dailyExternalAudit || {},
+                dailyCPA: dailyCPA || {},
+                dailyGSI: dailyGSI || INITIAL_STATE.dailyGSI || {},
+                guestComplaints: Array.isArray(guestComplaints) ? guestComplaints : [],
+                affiliateHistory: Array.isArray(affiliateHistory) ? affiliateHistory : [],
+                manpowerData: manpowerData || {},
+                customSuppliers: Array.isArray(customSuppliers) ? customSuppliers : getStoredCustomSuppliers()
+              };
+
+              globalDataRef.current = hydratedGlobal;
+              setGlobalDataState(hydratedGlobal);
+              setOutletMonthlyData(rest || {});
+
+              const globalFieldsList = ['staffList', 'leaveRecords', 'dailyOvertime', 'weeklyOvertime', 'dailyAttendance', 'dailyExternalAudit', 'dailyCPA', 'dailyGSI', 'guestComplaints', 'affiliateHistory', 'manpowerData'];
+              const nextGlobalHashes: Record<string, string> = {};
+              globalFieldsList.forEach(field => {
+                nextGlobalHashes[field] = JSON.stringify((hydratedGlobal as any)[field] ?? {});
+              });
+              lastSyncedGlobal.current = nextGlobalHashes;
+
+              const nextOutletHashes: Record<string, string> = {};
+              Object.keys(rest || {}).forEach(monthKey => {
+                nextOutletHashes[monthKey] = JSON.stringify(rest[monthKey]);
+              });
+              lastSyncedOutlet.current = nextOutletHashes;
+              persistSyncedHashes();
+            } catch (patchErr) {
+              console.warn('[App] Real-time same-outlet patch notice:', patchErr);
+            }
+            if (!isDuplicateToast) {
+              lastBroadcastToastRef.current = { key: toastKey, at: now };
+              showToast(`Data ${submittedCanonOutlet} (${ev.featureName || 'Update'}) baru disubmit & diperbarui real-time!`, 'success');
+            }
+          } else if (!isDuplicateToast) {
+            lastBroadcastToastRef.current = { key: toastKey, at: now };
+            showToast(`${submittedCanonOutlet} (${ev.featureName || 'Update'}) baru disubmit user lain. Klik Refresh jika ingin memuat versi terbaru.`, 'info');
+          }
+        } else if (!isDuplicateToast) {
+          lastBroadcastToastRef.current = { key: toastKey, at: now };
+          showToast(`Update Real-Time: ${submittedCanonOutlet} (${ev.featureName || 'Data Outlet'}) telah disubmit!`, 'info');
+        }
+      }
+    );
     return () => {
       isMounted = false;
       unsubscribe();
     };
-  }, [isAuthReady, user.isLoggedIn, isPublicView]);
+  }, [isAuthReady, user.isLoggedIn, isPublicView, setOutletMonthlyData, showToast, persistSyncedHashes]);
 
   if (!isAuthReady) {
     return (
@@ -2690,16 +2916,7 @@ const App: React.FC = () => {
             filters={filters}
             onFilterChange={setFilters}
             onHome={() => handleModuleSelect(ModuleType.DASHBOARD)}
-            onRefresh={async () => {
-              if (user.selectedOutlet) {
-                await handleLogin(user.email, user.selectedOutlet!);
-              }
-              fetchAllOutletsData({ skipFirestore: true })
-                .then(fresh => {
-                  if (fresh && Object.keys(fresh).length > 0) setAllOutletsData(fresh);
-                })
-                .catch(() => {});
-            }}
+            onRefresh={handleRefreshOnlineData}
             onForceSync={forceSync}
             onAdminToggle={toggleAdminMode}
             onLogout={handleLogout}
@@ -2719,24 +2936,23 @@ const App: React.FC = () => {
         </div>
         {isQuotaExceeded() && (
           <div className="max-w-7xl mx-auto mb-6">
-            <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 flex items-center justify-between gap-4 text-red-400">
+            <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-4 flex items-center justify-between gap-4 text-amber-300">
               <div className="flex items-center gap-4">
-                <i className="fas fa-exclamation-triangle text-xl"></i>
+                <i className="fas fa-cloud text-xl"></i>
                 <div>
-                  <p className="font-black text-xs uppercase tracking-widest">Firestore Quota Exceeded</p>
-                  <p className="text-[10px] font-bold opacity-80 uppercase">Free daily write units reached. Auto-save is paused for 1 hour to prevent errors. Your changes are currently local-only.</p>
+                  <p className="font-black text-xs uppercase tracking-widest">Backup Firestore Jeda Kuota • Cloud Server Tetap Online</p>
+                  <p className="text-[10px] font-bold opacity-85 uppercase">Submit & sinkronisasi dashboard tetap berjalan online melalui Cloud Server tanpa onSnapshot.</p>
                 </div>
               </div>
               <button 
                 onClick={() => {
                   resetQuotaExceeded();
                   setQuotaExceededState(false);
-                  setSyncStatus('syncing');
-                  setSyncTrigger(prev => prev + 1);
+                  forceSync();
                 }}
-                className="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-400 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all border border-red-500/20"
+                className="px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all border border-amber-500/20 shrink-0"
               >
-                Retry Sync
+                Aktifkan Backup Cloud
               </button>
             </div>
           </div>

@@ -114,7 +114,16 @@ function writeOutletsData(data: Record<string, any>) {
   }
 }
 
-function mergeOutletMonth(existingMonth: any, incomingMonth: any): any {
+const PROTECTED_SHARED_ARRAY_KEYS = new Set([
+  'staffList',
+  'leaveRecords',
+  'guestComplaints',
+  'affiliateHistory',
+  'logisticItems',
+  'peminjamanRecords'
+]);
+
+function mergeOutletMonth(existingMonth: any, incomingMonth: any, authoritativeSubmit = false): any {
   if (!existingMonth || typeof existingMonth !== 'object') return incomingMonth;
   if (!incomingMonth || typeof incomingMonth !== 'object') return existingMonth;
 
@@ -131,7 +140,14 @@ function mergeOutletMonth(existingMonth: any, incomingMonth: any): any {
     }
 
     if (Array.isArray(incomingVal)) {
-      if (incomingVal.length > 0 || !Array.isArray(existingVal) || existingVal.length === 0) {
+      if (
+        PROTECTED_SHARED_ARRAY_KEYS.has(key) &&
+        incomingVal.length === 0 &&
+        Array.isArray(existingVal) &&
+        existingVal.length > 0
+      ) {
+        result[key] = existingVal;
+      } else if (authoritativeSubmit || incomingVal.length > 0 || !Array.isArray(existingVal) || existingVal.length === 0) {
         result[key] = incomingVal;
       } else {
         result[key] = existingVal;
@@ -143,6 +159,10 @@ function mergeOutletMonth(existingMonth: any, incomingMonth: any): any {
       typeof incomingVal === 'object' && !Array.isArray(incomingVal) &&
       typeof existingVal === 'object' && !Array.isArray(existingVal)
     ) {
+      if (authoritativeSubmit) {
+        result[key] = incomingVal;
+        return;
+      }
       const mergedSub: Record<string, any> = { ...existingVal };
       Object.entries(incomingVal).forEach(([subKey, subVal]) => {
         if (subVal !== undefined) {
@@ -695,7 +715,7 @@ async function startServer() {
     }
   });
 
-  // --- Server-Sent Events (SSE) for Instant Regional Updates After Submit ---
+  // --- Server-Sent Events (SSE) for Instant Multi-User Updates After Submit ---
   const syncSseClients = new Set<express.Response>();
   const broadcastSyncEvent = (eventName: string, payload: Record<string, any>) => {
     const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -715,7 +735,14 @@ async function startServer() {
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
 
-    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, version: outletsVersion })}\n\n`);
+    res.write(`event: connected\ndata: ${JSON.stringify({
+      ok: true,
+      version: outletsVersion,
+      outletsETag,
+      systemConfigETag,
+      notificationsETag,
+      chatMessagesETag
+    })}\n\n`);
     syncSseClients.add(res);
 
     const keepAlive = setInterval(() => {
@@ -734,7 +761,7 @@ async function startServer() {
   });
 
   // --- Real-time High-Availability Cross-Device Sync API ---
-  // Guarantees all devices (PC, mobile, tablet, Firefox, Chrome) and Regional Page stay in sync right after Submit
+  // Guarantees all connected users (PC, mobile, tablet) and Regional Page stay in sync right after Submit
   app.get("/api/sync/all-outlets", (req, res) => {
     try {
       const clientETag = req.headers['if-none-match'];
@@ -742,7 +769,7 @@ async function startServer() {
         return res.status(304).end();
       }
       res.setHeader('ETag', outletsETag);
-      res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       const outlets = readOutletsData();
       const activeOutlets: Record<string, any> = {};
       Object.entries(outlets).forEach(([key, val]) => {
@@ -771,7 +798,7 @@ async function startServer() {
       }
 
       res.setHeader('ETag', outletTag);
-      res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.json({ success: true, outlet: currentOutlet });
     } catch (error) {
       console.error(`Error reading outlet ${req.params.outletId}:`, error);
@@ -785,7 +812,8 @@ async function startServer() {
       if (!canonicalId || canonicalId === 'ALL' || canonicalId === 'SEMUA OUTLET') {
         return res.status(400).json({ error: "Invalid outletId" });
       }
-      const { data, email, extraGlobal } = req.body;
+      const { data, email, extraGlobal, authoritativeSubmit, sourceTabId, featureName } = req.body || {};
+      const isAuthoritative = authoritativeSubmit === true;
       const outlets = readOutletsData();
       const existing = outlets[canonicalId]
         ? JSON.parse(JSON.stringify(outlets[canonicalId]))
@@ -804,8 +832,7 @@ async function startServer() {
                 (s: any) => s && (!s.outlet || normalizeServerOutletId(s.outlet) === canonicalId)
               );
             }
-            // DEEP MERGE with existing month so user edits and other divisions never clobber each other!
-            existingMonthly[mKey] = mergeOutletMonth(existingMonthly[mKey], cleanMonth);
+            existingMonthly[mKey] = mergeOutletMonth(existingMonthly[mKey], cleanMonth, isAuthoritative);
           }
         });
       }
@@ -835,7 +862,9 @@ async function startServer() {
                 (s: any) => s && (!s.outlet || normalizeServerOutletId(s.outlet) === canonicalId)
               );
             }
-            if (
+            if (isAuthoritative) {
+              existing[gKey] = incomingGVal;
+            } else if (
               incomingGVal && typeof incomingGVal === 'object' && !Array.isArray(incomingGVal) &&
               existing[gKey] && typeof existing[gKey] === 'object' && !Array.isArray(existing[gKey])
             ) {
@@ -904,16 +933,44 @@ async function startServer() {
       outlets[canonicalId] = existing;
 
       writeOutletsData(outlets);
+
+      const cleanFeatureName = typeof featureName === 'string' && featureName.trim() ? featureName.trim() : 'Data Outlet';
+      const cleanSourceTabId = typeof sourceTabId === 'string' ? sourceTabId : '';
+
+      // Record & broadcast live notification for all connected users
+      const currentNotifs = readNotifications();
+      const submitNotif = {
+        id: `notif_submit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        user: existing.lastUpdatedBy,
+        outlet: canonicalId,
+        message: `telah submit ${cleanFeatureName} (real-time update)`,
+        timestamp: existing.updatedAt
+      };
+      const nextNotifs = [submitNotif, ...currentNotifs].slice(0, 30);
+      writeNotifications(nextNotifs);
+
       broadcastSyncEvent('outlet_submitted', {
         outletId: canonicalId,
         updatedAt: existing.updatedAt,
-        version: outletsVersion
+        submittedBy: existing.lastUpdatedBy,
+        featureName: cleanFeatureName,
+        sourceTabId: cleanSourceTabId,
+        version: outletsVersion,
+        etag: outletsETag,
+        outletData: existing
+      });
+
+      broadcastSyncEvent('notification_created', {
+        notification: submitNotif,
+        notifications: nextNotifs.slice(0, 20),
+        etag: notificationsETag
       });
 
       res.json({ 
         success: true, 
         updatedAt: existing.updatedAt,
-        outletId: canonicalId
+        outletId: canonicalId,
+        etag: outletsETag
       });
     } catch (error) {
       console.error(`Error saving outlet ${req.params.outletId}:`, error);
@@ -929,7 +986,7 @@ async function startServer() {
         return res.status(304).end();
       }
       res.setHeader('ETag', systemConfigETag);
-      res.setHeader('Cache-Control', 'public, max-age=10, stale-while-revalidate=30');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.json({ success: true, config });
     } catch (error) {
       res.status(500).json({ error: "Failed to read system config" });
@@ -942,6 +999,11 @@ async function startServer() {
       const current = readSystemConfig();
       const next = { ...current, ...updates, updatedAt: new Date().toISOString() };
       writeSystemConfig(next);
+      broadcastSyncEvent('system_config_updated', {
+        config: next,
+        version: systemConfigVersion,
+        etag: systemConfigETag
+      });
       res.json({ success: true, config: next });
     } catch (error) {
       res.status(500).json({ error: "Failed to update system config" });
@@ -956,7 +1018,7 @@ async function startServer() {
         return res.status(304).end();
       }
       res.setHeader('ETag', notificationsETag);
-      res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.json({ success: true, notifications: list.slice(0, 20) });
     } catch (error) {
       res.status(500).json({ error: "Failed to read notifications" });
@@ -979,6 +1041,11 @@ async function startServer() {
       }
       const next = [entry, ...list.filter((n: any) => n.id !== entry.id)].slice(0, 30);
       writeNotifications(next);
+      broadcastSyncEvent('notification_created', {
+        notification: entry,
+        notifications: next.slice(0, 20),
+        etag: notificationsETag
+      });
       res.json({ success: true, notification: entry });
     } catch (error) {
       res.status(500).json({ error: "Failed to save notification" });
@@ -993,7 +1060,7 @@ async function startServer() {
         return res.status(304).end();
       }
       res.setHeader('ETag', chatMessagesETag);
-      res.setHeader('Cache-Control', 'public, max-age=3, stale-while-revalidate=10');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.json({ success: true, messages: list.slice(-50) });
     } catch (error) {
       res.status(500).json({ error: "Failed to read chat messages" });
@@ -1019,6 +1086,11 @@ async function startServer() {
       };
       const next = [...list.filter((m: any) => m.id !== entry.id), entry].slice(-100);
       writeChatMessages(next);
+      broadcastSyncEvent('chat_message', {
+        message: entry,
+        messages: next.slice(-50),
+        etag: chatMessagesETag
+      });
       res.json({ success: true, message: entry });
     } catch (error) {
       res.status(500).json({ error: "Failed to save chat message" });

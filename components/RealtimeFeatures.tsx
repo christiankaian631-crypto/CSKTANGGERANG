@@ -11,7 +11,7 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChatMessage, Presence, Outlet } from '../types';
-import { isQuotaExceeded, getSystemConfigShared, updateSystemConfigShared } from '../services/cloudService';
+import { isQuotaExceeded, getSystemConfigShared, updateSystemConfigShared, subscribeSystemConfigUpdates, subscribeChatUpdates } from '../services/cloudService';
 import { safeStorage } from '../lib/safeStorage';
 
 interface Props {
@@ -267,6 +267,10 @@ const RealtimeFeatures: React.FC<Props> = ({
       }
     };
 
+    const unsubConfig = subscribeSystemConfigUpdates((cfg) => {
+      applyConfig(cfg);
+    });
+
     getSystemConfigShared().then(async (cfg) => {
       if (!isMounted) return;
       if (cfg && (cfg.maxDailyInputs !== undefined || cfg.onlineTimeLimit !== undefined || cfg.maxOnlineUsers !== undefined)) {
@@ -285,6 +289,7 @@ const RealtimeFeatures: React.FC<Props> = ({
 
     return () => {
       isMounted = false;
+      unsubConfig();
     };
   }, [authUid]);
 
@@ -314,7 +319,7 @@ const RealtimeFeatures: React.FC<Props> = ({
     return () => clearInterval(interval);
   }, [user.email, propOnlineUsers]);
 
-  // Poll Chat Messages via Server ETag API (ZERO onSnapshot / zero Firestore read quota)
+  // Live Chat Messages via SSE + Server ETag fallback (ZERO onSnapshot / zero Firestore read quota)
   const chatETagRef = useRef<string>('');
   const knownChatIdsRef = useRef<Set<string>>(new Set());
   const chatInitializedRef = useRef<boolean>(false);
@@ -323,48 +328,75 @@ const RealtimeFeatures: React.FC<Props> = ({
     if (!user.email) return;
     let isMounted = true;
 
-    const fetchChatMessages = async () => {
+    const applyIncomingMessages = (nextMsgs: ChatMessage[]) => {
+      if (!isMounted || !Array.isArray(nextMsgs)) return;
+      if (!chatInitializedRef.current) {
+        nextMsgs.forEach(m => { if (m.id) knownChatIdsRef.current.add(m.id); });
+        chatInitializedRef.current = true;
+      } else {
+        let newOtherCount = 0;
+        nextMsgs.forEach(m => {
+          if (m.id && !knownChatIdsRef.current.has(m.id)) {
+            knownChatIdsRef.current.add(m.id);
+            if (m.senderEmail?.toLowerCase() !== user.email?.toLowerCase()) {
+              newOtherCount += 1;
+            }
+          }
+        });
+        if (!isChatOpenRef.current && newOtherCount > 0) {
+          setUnreadCount(prev => prev + newOtherCount);
+        }
+      }
+      setMessages(nextMsgs);
+    };
+
+    const fetchChatMessages = async (force = false) => {
       if (!isMounted) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const headers: Record<string, string> = {};
-        if (chatETagRef.current) headers['If-None-Match'] = chatETagRef.current;
-        const res = await fetch('/api/sync/chat', { headers });
+        if (!force && chatETagRef.current) headers['If-None-Match'] = chatETagRef.current;
+        const res = await fetch('/api/sync/chat', { headers, cache: 'no-cache' });
         if (res.status === 304) return;
         if (!res.ok) return;
         const etag = res.headers.get('ETag');
         if (etag) chatETagRef.current = etag;
         const json = await res.json();
         if (!Array.isArray(json?.messages) || !isMounted) return;
-
-        const nextMsgs: ChatMessage[] = json.messages;
-        if (!chatInitializedRef.current) {
-          nextMsgs.forEach(m => { if (m.id) knownChatIdsRef.current.add(m.id); });
-          chatInitializedRef.current = true;
-        } else {
-          let newOtherCount = 0;
-          nextMsgs.forEach(m => {
-            if (m.id && !knownChatIdsRef.current.has(m.id)) {
-              knownChatIdsRef.current.add(m.id);
-              if (m.senderEmail?.toLowerCase() !== user.email?.toLowerCase()) {
-                newOtherCount += 1;
-              }
-            }
-          });
-          if (!isChatOpenRef.current && newOtherCount > 0) {
-            setUnreadCount(prev => prev + newOtherCount);
-          }
-        }
-        setMessages(nextMsgs);
+        applyIncomingMessages(json.messages);
       } catch {}
     };
 
-    fetchChatMessages();
-    const pollMs = isChatOpen ? 5000 : 30000;
-    const interval = setInterval(fetchChatMessages, pollMs);
+    fetchChatMessages(true);
+
+    const unsubChat = subscribeChatUpdates((payload) => {
+      if (!isMounted) return;
+      if (payload.etag) chatETagRef.current = payload.etag;
+      if (payload.isReconnectCatchup) {
+        fetchChatMessages(true);
+        return;
+      }
+      if (Array.isArray(payload.messages)) {
+        applyIncomingMessages(payload.messages);
+      } else if (payload.message) {
+        const incoming = payload.message as ChatMessage;
+        if (incoming.id && !knownChatIdsRef.current.has(incoming.id)) {
+          knownChatIdsRef.current.add(incoming.id);
+          if (!isChatOpenRef.current && incoming.senderEmail?.toLowerCase() !== user.email?.toLowerCase()) {
+            setUnreadCount(prev => prev + 1);
+          }
+          setMessages(prev => (prev.some(m => m.id === incoming.id) ? prev : [...prev, incoming]));
+        }
+      } else {
+        fetchChatMessages(true);
+      }
+    });
+
+    const pollMs = isChatOpen ? 15000 : 30000;
+    const interval = setInterval(() => fetchChatMessages(false), pollMs);
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        fetchChatMessages();
+        fetchChatMessages(true);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -372,6 +404,7 @@ const RealtimeFeatures: React.FC<Props> = ({
     return () => {
       isMounted = false;
       clearInterval(interval);
+      unsubChat();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [user.email, isChatOpen]);

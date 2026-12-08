@@ -12,7 +12,7 @@ import { db } from '../firebase';
 
 interface Props {
   data: AppState;
-  onUpdate: (path: any, newValue?: any) => void;
+  onUpdate: (path: any, newValue?: any, priority?: boolean) => void;
   onRestore?: (fullData: any) => void;
   filters: { month: string; year?: string; startDate: string; endDate: string };
   onFilterChange: (filters: any) => void;
@@ -38,9 +38,9 @@ const AdminModule: React.FC<Props> = ({ data, onUpdate, onRestore, filters, onFi
       title: "⚠ KONFIRMASI NUKLIR ⚠",
       message: messages[type],
       onConfirm: () => {
-        if (type === 'SALES') onUpdate('sales', { ...data.sales, daily: {} });
-        else if (type === 'CPA') onUpdate('dailyCPA', {});
-        else if (type === 'QA') onUpdate('dailyQA', {});
+        if (type === 'SALES') onUpdate('sales', { ...data.sales, daily: {} }, true);
+        else if (type === 'CPA') onUpdate('dailyCPA', {}, true);
+        else if (type === 'QA') onUpdate('dailyQA', {}, true);
         else if (type === 'ALL') {
           onUpdate({
             sales: { ...data.sales, daily: {} },
@@ -52,7 +52,7 @@ const AdminModule: React.FC<Props> = ({ data, onUpdate, onRestore, filters, onFi
             dailyAttendance: {},
             dailyOvertime: {},
             dailyExternalAudit: {}
-          });
+          }, true);
         }
         setShowConfirm(null);
         if (showToast) showToast(`Berhasil menghapus database ${type}`, 'success');
@@ -3130,7 +3130,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
             });
           } else if (result.success && result.data) {
             // Fallback if onRestore not provided
-            onUpdate(result.data);
+            onUpdate(result.data, true);
             setShowConfirm({
               title: "Restore Success",
               message: "Data berhasil dipulihkan! Database telah diperbarui dengan versi cadangan.",
@@ -3183,7 +3183,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
       title: "RESET ALL OVERTIME",
       message: "ARE YOU SURE YOU WANT TO RESET ALL OVERTIME DATA? This action cannot be undone.",
       onConfirm: () => {
-        onUpdate({ dailyOvertime: {} });
+        onUpdate({ dailyOvertime: {} }, true);
         setShowSuccess({
           title: "OVERTIME RESET",
           message: "All overtime data has been cleared from the database."
@@ -3202,7 +3202,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
         Object.keys(updatedDailyOT).forEach(date => {
           updatedDailyOT[date] = updatedDailyOT[date].filter(entry => entry.staffId !== staffId);
         });
-        onUpdate({ dailyOvertime: updatedDailyOT });
+        onUpdate({ dailyOvertime: updatedDailyOT }, true);
         setShowSuccess({
           title: "STAFF OVERTIME RESET",
           message: `All overtime data for ${staffName} has been cleared.`
@@ -3266,7 +3266,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
         });
         updates.dailyReports = updatedDailyReports;
 
-        onUpdate(updates);
+        onUpdate(updates, true);
         setShowSuccess({
           title: "CLEANUP BERHASIL",
           message: "Data Floor Order, OPEX, Overtime Christian/Dedi, dan Laporan kosong telah dibersihkan secara menyeluruh."
@@ -3485,7 +3485,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
                     title: "RESET ALL ATTENDANCE",
                     message: "Yakin ingin menghapus SEMUA data Absensi Staff?",
                     onConfirm: () => {
-                      onUpdate({ dailyAttendance: {} });
+                      onUpdate({ dailyAttendance: {} }, true);
                       setShowSuccess({
                         title: "ATTENDANCE RESET",
                         message: "Semua data absensi telah dibersihkan."
@@ -3530,7 +3530,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
                         dailyAtkLedger: {},
                         dailyThirdPartyLedger: {},
                         expenses: newExpenses
-                      });
+                      }, true);
                       setShowSuccess({
                         title: "OPEX RESET",
                         message: "Semua data Operational Expenses telah dibersihkan."
@@ -3566,7 +3566,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
                         dailySukandaLedger: {},
                         dailyKebunkuLedger: {},
                         expenses: newExpenses
-                      });
+                      }, true);
                       setShowSuccess({
                         title: "SUPPLIER RESET",
                         message: "Semua data Supplier Expenses telah dibersihkan."
@@ -3593,7 +3593,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
                           (newExpenses[date] as any)[key] = 0;
                         });
                       });
-                      onUpdate({ expenses: newExpenses });
+                      onUpdate({ expenses: newExpenses }, true);
                       setShowSuccess({
                         title: "ENERGY RESET",
                         message: "Semua data Energy telah dibersihkan."
@@ -3627,7 +3627,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
                         dailyGuestSuppliesLedger: {},
                         dailyCashLedger: {},
                         expenses: newExpenses
-                      });
+                      }, true);
                       setShowSuccess({
                         title: "FLOOR ORDER RESET",
                         message: "Semua data Floor Order telah dibersihkan."
@@ -3647,7 +3647,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
                     title: "RESET ALL REPORTS",
                     message: "Yakin ingin menghapus SEMUA Daily Reports?",
                     onConfirm: () => {
-                      onUpdate({ dailyReports: {} });
+                      onUpdate({ dailyReports: {} }, true);
                       setShowSuccess({
                         title: "REPORTS RESET",
                         message: "Semua Daily Reports telah dibersihkan."
@@ -3709,7 +3709,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
       if (newTarget !== null) {
         onUpdate({ 
           googleReview: { ...data.googleReview, targetRating: parseFloat(newTarget) || 5 }
-        });
+        }, true);
       }
     };
 
@@ -3746,7 +3746,7 @@ _Dibuat otomatis dari Sistem Admin Panel QA Audit_`;
       currentDay.currentRating = total === 0 ? 0 : Number((points / total).toFixed(2));
       
       updatedDaily[googleReviewDate] = currentDay;
-      onUpdate({ dailyGoogleReview: updatedDaily });
+      onUpdate({ dailyGoogleReview: updatedDaily }, true);
 
       setTimeout(() => {
         setIsSaving(false);

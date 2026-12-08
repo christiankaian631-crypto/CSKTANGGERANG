@@ -165,6 +165,83 @@ function checkQuota(): boolean {
   return false;
 }
 
+// Shared SSE Stream Hub (/api/sync/stream) — single EventSource shared across listeners in this tab
+export interface OutletSubmitEvent {
+  outletId: string;
+  updatedAt: string;
+  submittedBy: string;
+  featureName?: string;
+  sourceTabId?: string;
+  version?: number;
+  etag?: string;
+  outletData?: any;
+}
+
+type SyncStreamListener = (eventName: string, payload: any) => void;
+const syncStreamListeners = new Set<SyncStreamListener>();
+let sharedSyncEventSource: EventSource | null = null;
+let lastSyncConnectedPayload: any = null;
+
+function dispatchSyncStreamEvent(eventName: string, rawData: string) {
+  let payload: any = {};
+  try {
+    payload = rawData ? JSON.parse(rawData) : {};
+  } catch {
+    payload = {};
+  }
+  if (eventName === 'connected') {
+    lastSyncConnectedPayload = payload;
+  }
+  syncStreamListeners.forEach((listener) => {
+    try {
+      listener(eventName, payload);
+    } catch (err) {
+      console.warn('[SyncStream] Listener error:', err);
+    }
+  });
+}
+
+function ensureSharedSyncEventSource() {
+  if (sharedSyncEventSource || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return;
+  }
+  try {
+    const es = new EventSource('/api/sync/stream');
+    sharedSyncEventSource = es;
+    const events = ['connected', 'outlet_submitted', 'system_config_updated', 'notification_created', 'chat_message'];
+    events.forEach((evName) => {
+      es.addEventListener(evName, (evt: MessageEvent) => {
+        dispatchSyncStreamEvent(evName, evt.data);
+      });
+    });
+  } catch {
+    sharedSyncEventSource = null;
+  }
+}
+
+function closeSharedSyncEventSourceIfUnused() {
+  if (syncStreamListeners.size === 0 && sharedSyncEventSource) {
+    try {
+      sharedSyncEventSource.close();
+    } catch {}
+    sharedSyncEventSource = null;
+  }
+}
+
+export function subscribeSyncStream(listener: SyncStreamListener): () => void {
+  syncStreamListeners.add(listener);
+  ensureSharedSyncEventSource();
+  if (lastSyncConnectedPayload) {
+    try {
+      listener('connected', lastSyncConnectedPayload);
+    } catch {}
+  }
+  return () => {
+    syncStreamListeners.delete(listener);
+    closeSharedSyncEventSourceIfUnused();
+  };
+}
+
 // Shared ETag + TTL cache for /api/sync/system-config to prevent duplicate reads across modules
 let cachedSystemConfig: any = null;
 let lastSystemConfigFetch = 0;
@@ -186,7 +263,7 @@ export async function getSystemConfigShared(forceRefresh = false): Promise<any> 
       if (systemConfigETag && cachedSystemConfig) {
         headers['If-None-Match'] = systemConfigETag;
       }
-      const res = await fetch('/api/sync/system-config', { headers });
+      const res = await fetch('/api/sync/system-config', { headers, cache: 'no-cache' });
       if (res.status === 304 && cachedSystemConfig) {
         lastSystemConfigFetch = Date.now();
         return cachedSystemConfig;
@@ -231,6 +308,63 @@ export async function updateSystemConfigShared(updates: Record<string, any>): Pr
     // Ignore network errors
   }
   return false;
+}
+
+export function subscribeSystemConfigUpdates(onConfig: (config: any) => void): () => void {
+  let active = true;
+
+  getSystemConfigShared(true)
+    .then((cfg) => {
+      if (active && cfg) onConfig(cfg);
+    })
+    .catch(() => {});
+
+  const unsub = subscribeSyncStream((eventName, payload) => {
+    if (!active) return;
+    if (eventName === 'system_config_updated' && payload?.config) {
+      cachedSystemConfig = payload.config;
+      lastSystemConfigFetch = Date.now();
+      if (payload.etag) systemConfigETag = payload.etag;
+      onConfig(payload.config);
+    } else if (eventName === 'connected' && payload?.systemConfigETag && systemConfigETag && payload.systemConfigETag !== systemConfigETag) {
+      getSystemConfigShared(true)
+        .then((cfg) => {
+          if (active && cfg) onConfig(cfg);
+        })
+        .catch(() => {});
+    }
+  });
+
+  return () => {
+    active = false;
+    unsub();
+  };
+}
+
+export function subscribeChatUpdates(
+  onEvent: (payload: { message?: any; messages?: any[]; etag?: string; isReconnectCatchup?: boolean }) => void
+): () => void {
+  let active = true;
+  let lastSeenChatETag = '';
+
+  const unsub = subscribeSyncStream((eventName, payload) => {
+    if (!active) return;
+    if (eventName === 'chat_message') {
+      if (payload?.etag) lastSeenChatETag = payload.etag;
+      onEvent(payload || {});
+    } else if (eventName === 'connected') {
+      const serverETag = payload?.chatMessagesETag || '';
+      if (serverETag && lastSeenChatETag && serverETag !== lastSeenChatETag) {
+        onEvent({ isReconnectCatchup: true, etag: serverETag });
+      }
+      if (serverETag) lastSeenChatETag = serverETag;
+    }
+  });
+
+  return () => {
+    active = false;
+    unsub();
+  };
 }
 
 export async function pushNotification(user: string, outlet: Outlet, message: string): Promise<boolean> {
@@ -371,16 +505,25 @@ export function startNotificationListener(onUpdate: (notifications: Notification
   let lastKnownHash = '';
   let lastFetchTime = 0;
 
-  const pollNotifications = async () => {
+  const publishNotifications = (list: Notification[]) => {
+    if (!isSubscribed || !Array.isArray(list)) return;
+    const nextHash = JSON.stringify(list);
+    if (nextHash !== lastKnownHash) {
+      lastKnownHash = nextHash;
+      onUpdate(list);
+    }
+  };
+
+  const pollNotifications = async (force = false) => {
     if (!isSubscribed) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     lastFetchTime = Date.now();
 
     let serverList: Notification[] = [];
     try {
       const headers: Record<string, string> = {};
-      if (lastKnownEtag) headers['If-None-Match'] = lastKnownEtag;
-      const res = await fetch('/api/sync/notifications', { headers });
+      if (!force && lastKnownEtag) headers['If-None-Match'] = lastKnownEtag;
+      const res = await fetch('/api/sync/notifications', { headers, cache: 'no-cache' });
       if (res.status === 304) return;
       if (res.ok) {
         const etag = res.headers.get('ETag');
@@ -426,19 +569,31 @@ export function startNotificationListener(onUpdate: (notifications: Notification
       }
     }
 
-    const nextHash = JSON.stringify(serverList);
-    if (nextHash !== lastKnownHash && isSubscribed) {
-      lastKnownHash = nextHash;
-      onUpdate(serverList);
-    }
+    publishNotifications(serverList);
   };
 
-  pollNotifications();
-  const interval = setInterval(pollNotifications, 30000);
+  pollNotifications(true);
+  const interval = setInterval(() => pollNotifications(false), 30000);
+
+  const unsubSse = subscribeSyncStream((eventName, payload) => {
+    if (!isSubscribed) return;
+    if (eventName === 'notification_created') {
+      if (payload?.etag) lastKnownEtag = payload.etag;
+      if (Array.isArray(payload?.notifications)) {
+        publishNotifications(payload.notifications);
+      } else {
+        pollNotifications(true);
+      }
+    } else if (eventName === 'connected') {
+      if (payload?.notificationsETag && lastKnownEtag && payload.notificationsETag !== lastKnownEtag) {
+        pollNotifications(true);
+      }
+    }
+  });
 
   const handleVisibility = () => {
-    if (document.visibilityState === 'visible' && isSubscribed && (Date.now() - lastFetchTime >= 15000)) {
-      pollNotifications();
+    if (document.visibilityState === 'visible' && isSubscribed && (Date.now() - lastFetchTime >= 10000)) {
+      pollNotifications(true);
     }
   };
   if (typeof document !== 'undefined') {
@@ -448,6 +603,7 @@ export function startNotificationListener(onUpdate: (notifications: Notification
   const unsub = () => {
     isSubscribed = false;
     clearInterval(interval);
+    unsubSse();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibility);
     }
@@ -858,7 +1014,8 @@ export async function saveOutletData(
   data: Record<string, any>, 
   oldData?: Record<string, any>,
   extraGlobal?: Record<string, any>,
-  isPriority: boolean = false
+  isPriority: boolean = false,
+  featureName?: string
 ): Promise<boolean> {
   const canonicalOutletId = normalizeOutletKey(outletId);
   if (!canonicalOutletId || canonicalOutletId === 'ALL' || canonicalOutletId === 'SEMUA OUTLET') {
@@ -887,11 +1044,18 @@ export async function saveOutletData(
       headers: { 
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ data, email, extraGlobal: sanitizedExtraGlobal })
+      body: JSON.stringify({
+        data,
+        email,
+        extraGlobal: sanitizedExtraGlobal,
+        authoritativeSubmit: true,
+        sourceTabId: getOrCreateTabSessionId(),
+        featureName: featureName || 'Data Outlet'
+      })
     });
     if (res.ok) {
       serverSyncSuccess = true;
-      console.log(`[ServerSync] Outlet data (${canonicalOutletId}) saved to cloud server for instant cross-device sync.`);
+      console.log(`[ServerSync] Outlet data (${canonicalOutletId}) saved & broadcast real-time.`);
     }
   } catch (err) {
     console.warn('[ServerSync] Server endpoint notice:', err);
@@ -982,21 +1146,24 @@ export async function fetchUserData(
 
   const cacheKey = `BARN_OFFLINE_CACHE_${email.toLowerCase()}_${canonicalOutletId}`;
   let combinedData: any = {};
+  let serverUpdatedMs = 0;
 
-  // 1. Fetch from high-speed Server Sync API (instant across devices, 0 Firestore quota)
+  // 1. Fetch from high-speed Server Sync API (instant across devices, 0 Firestore quota, 0 onSnapshot)
   try {
-    const sRes = await fetch(`/api/sync/outlet/${encodeURIComponent(canonicalOutletId)}`);
+    const sRes = await fetch(`/api/sync/outlet/${encodeURIComponent(canonicalOutletId)}`, { cache: 'no-cache' });
     if (sRes.ok) {
       const sJson = await sRes.json();
       if (sJson.outlet && !sJson.outlet.isDeleted) {
         combinedData = unpackOutletDocument(sJson.outlet);
+        const parsedServerMs = sJson.outlet.updatedAt ? Date.parse(sJson.outlet.updatedAt) : 0;
+        serverUpdatedMs = !isNaN(parsedServerMs) ? parsedServerMs : 0;
       }
     }
   } catch (e) {
     console.warn('[ServerSync] Server fetchUserData notice:', e);
   }
 
-  // 2. Fetch from Firestore ONLY if server returned empty, forceCloud requested, or read cooldown elapsed
+  // 2. Fetch from Firestore via 1-time getDoc (0 onSnapshot) if server returned empty, forceCloud requested, or read cooldown elapsed
   const now = Date.now();
   const lastRead = lastOutletFirestoreRead[canonicalOutletId] || 0;
   const shouldHitFirestore =
@@ -1014,7 +1181,19 @@ export async function fetchUserData(
         const rawDoc = outletSnap.data();
         if (!rawDoc?.isDeleted) {
           const cloudData = unpackOutletDocument(rawDoc);
-          combinedData = mergeDeep(combinedData, cloudData);
+          let cloudUpdatedMs = 0;
+          if (rawDoc?.updatedAt?.toMillis) {
+            cloudUpdatedMs = rawDoc.updatedAt.toMillis();
+          } else if (typeof rawDoc?.updatedAt === 'string') {
+            const parsed = Date.parse(rawDoc.updatedAt);
+            cloudUpdatedMs = !isNaN(parsed) ? parsed : 0;
+          }
+          const hasServerData = Object.keys(combinedData).length > 0;
+          if (hasServerData && serverUpdatedMs >= cloudUpdatedMs) {
+            combinedData = mergeDeep(cloudData, combinedData);
+          } else {
+            combinedData = mergeDeep(combinedData, cloudData);
+          }
         }
       }
     } catch (e) {
@@ -1067,7 +1246,7 @@ export async function fetchAllOutletsData(
 
   // 1. Fetch from server-side sync API (primary, 0 Firestore quota)
   try {
-    const sRes = await fetch('/api/sync/all-outlets');
+    const sRes = await fetch('/api/sync/all-outlets', { cache: 'no-cache' });
     if (sRes.ok) {
       const sJson = await sRes.json();
       if (sJson.outlets && typeof sJson.outlets === 'object') {
@@ -1119,11 +1298,15 @@ export async function fetchAllOutletsData(
   return results;
 }
 
-export function startAllOutletsListener(onUpdate: (data: Record<string, any>) => void) {
+export function startAllOutletsListener(
+  onUpdate: (data: Record<string, any>) => void,
+  onSubmitEvent?: (event: OutletSubmitEvent) => void
+) {
   let isSubscribed = true;
   let lastKnownHash = '';
   let lastKnownEtag = '';
   let lastPollTime = 0;
+  let latestOutletsMap: Record<string, any> = {};
 
   const upsertIntoMap = (target: Record<string, any>, rawId: string, rawData: any, lastUpdatedVal: string | null) => {
     if (!rawData || rawData.isDeleted) return;
@@ -1142,19 +1325,19 @@ export function startAllOutletsListener(onUpdate: (data: Record<string, any>) =>
     }
   };
 
-  // Zero-snapshot ETag polling from Server API (paused when tab hidden)
-  const pollServerSync = async () => {
+  // Zero-snapshot ETag polling + SSE instant push (bypasses visibility skip when forced by SSE/reconnect)
+  const pollServerSync = async (force = false) => {
     if (!isSubscribed) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       return;
     }
     lastPollTime = Date.now();
     try {
       const headers: Record<string, string> = {};
-      if (lastKnownEtag) {
+      if (!force && lastKnownEtag) {
         headers['If-None-Match'] = lastKnownEtag;
       }
-      const res = await fetch('/api/sync/all-outlets', { headers });
+      const res = await fetch('/api/sync/all-outlets', { headers, cache: 'no-cache' });
       
       if (res.status === 304) {
         return;
@@ -1170,10 +1353,11 @@ export function startAllOutletsListener(onUpdate: (data: Record<string, any>) =>
           Object.entries(json.outlets).forEach(([id, data]: [string, any]) => {
             upsertIntoMap(processed, id, data, data?.updatedAt || null);
           });
+          latestOutletsMap = processed;
           const newHash = JSON.stringify(processed);
-          if (newHash !== lastKnownHash) {
+          if (newHash !== lastKnownHash && isSubscribed) {
             lastKnownHash = newHash;
-            onUpdate(processed);
+            onUpdate({ ...processed });
           }
         }
       }
@@ -1182,26 +1366,38 @@ export function startAllOutletsListener(onUpdate: (data: Record<string, any>) =>
     }
   };
 
-  pollServerSync();
-  const pollInterval = setInterval(pollServerSync, 30000);
+  pollServerSync(true);
+  const pollInterval = setInterval(() => pollServerSync(false), 30000);
 
-  let eventSource: EventSource | null = null;
-  if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
-    try {
-      eventSource = new EventSource('/api/sync/stream');
-      eventSource.addEventListener('outlet_submitted', () => {
-        if (!isSubscribed) return;
+  const unsubSse = subscribeSyncStream((eventName, payload) => {
+    if (!isSubscribed) return;
+    if (eventName === 'outlet_submitted') {
+      const ev = (payload || {}) as OutletSubmitEvent;
+      if (ev.outletData && ev.outletId) {
+        const nextMap = { ...latestOutletsMap };
+        upsertIntoMap(nextMap, ev.outletId, ev.outletData, ev.updatedAt || ev.outletData?.updatedAt || null);
+        latestOutletsMap = nextMap;
+        if (ev.etag) lastKnownEtag = ev.etag;
+        const newHash = JSON.stringify(nextMap);
+        if (newHash !== lastKnownHash) {
+          lastKnownHash = newHash;
+          onUpdate({ ...nextMap });
+        }
+      } else {
         lastKnownEtag = '';
-        pollServerSync();
-      });
-    } catch {
-      // Fallback to polling if SSE unavailable
+        pollServerSync(true);
+      }
+      onSubmitEvent?.(ev);
+    } else if (eventName === 'connected') {
+      if (payload?.outletsETag && lastKnownEtag && payload.outletsETag !== lastKnownEtag) {
+        pollServerSync(true);
+      }
     }
-  }
+  });
 
   const handleVisibilityChange = () => {
     if (document.visibilityState === 'visible' && isSubscribed && (Date.now() - lastPollTime >= 5000)) {
-      pollServerSync();
+      pollServerSync(true);
     }
   };
   if (typeof document !== 'undefined') {
@@ -1211,12 +1407,7 @@ export function startAllOutletsListener(onUpdate: (data: Record<string, any>) =>
   const cleanup = () => {
     isSubscribed = false;
     clearInterval(pollInterval);
-    if (eventSource) {
-      try {
-        eventSource.close();
-      } catch {}
-      eventSource = null;
-    }
+    unsubSse();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }

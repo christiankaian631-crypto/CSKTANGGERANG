@@ -3794,7 +3794,7 @@ ${extraDiscCustomerSat > 0 ? `1. *Customer Satisfaction* : Rp. ${formatIDR(extra
                             todayDinnerCovers: 0,
                             todayDiscountLunch: 0,
                             todayDiscountDinner: 0,
-                          });
+                          }, true);
                           setShowSuccess({
                             title: "DATA DIHAPUS",
                             message: `Seluruh data sales untuk tanggal ${filters.startDate} telah dihapus.`,
@@ -4002,7 +4002,7 @@ ${extraDiscCustomerSat > 0 ? `1. *Customer Satisfaction* : Rp. ${formatIDR(extra
                             todayDinnerCovers: 0,
                             todayDiscountLunch: 0,
                             todayDiscountDinner: 0,
-                          });
+                          }, true);
                           setShowSuccess({
                             title: "DATA DIHAPUS",
                             message: `Seluruh data sales untuk tanggal ${filters.startDate} telah dihapus.`,
